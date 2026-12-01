@@ -1,4 +1,4 @@
-package runtimed
+package session
 
 import (
 	"testing"
@@ -24,7 +24,7 @@ func TestSessionRegistrationRequest(t *testing.T) {
 		Status: v1alpha1.RunStatus{AssignedPodUID: "runtime-pod"},
 	}
 
-	request, err := sessionRegistrationRequest(run, "/workspace/session-run", "/workspace/session-run/artifacts")
+	request, err := RegistrationRequest(run, "/workspace/session-run", "/workspace/session-run/artifacts")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,8 @@ func TestSessionRegistrationRequestRejectsIncompleteSessionRun(t *testing.T) {
 	tests[1].run.Status.AssignedPodUID = ""
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := sessionRegistrationRequest(tt.run, tt.dir, ""); err == nil {
-				t.Fatal("sessionRegistrationRequest() error = nil")
+			if _, err := RegistrationRequest(tt.run, tt.dir, ""); err == nil {
+				t.Fatal("RegistrationRequest() error = nil")
 			}
 		})
 	}

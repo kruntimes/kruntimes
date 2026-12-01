@@ -388,19 +388,32 @@ func TestSessionFilePaginationContract(t *testing.T) {
 		t.Fatalf("register Session: %v", err)
 	}
 	for _, name := range []string{"z", "a", "\u00e9", "b"} {
-		stream, err := client.StreamSessionOperation(t.Context(), &pb.SessionOperationRequest{
-			Identity: identity,
+		stream, err := client.StreamSessionOperation(t.Context())
+		if err != nil {
+			t.Fatalf("open Session stream for %q: %v", name, err)
+		}
+		if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{Open: &pb.SessionOperationOpen{Identity: identity}}}); err != nil {
+			t.Fatalf("send Session stream open for %q: %v", name, err)
+		}
+		if opened, err := stream.Recv(); err != nil || opened.GetOpened() == nil {
+			t.Fatalf("receive Session stream opened for %q: %v", name, err)
+		}
+		if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Submit{Submit: &pb.SessionOperationRequest{
+			Identity:       identity,
+			IdempotencyKey: "write-" + name,
 			Operation: &pb.SessionOperationRequest_WriteFile{WriteFile: &pb.SessionFileWrite{
 				Path: "pages/" + name, Contents: []byte(name), CreateParents: true,
 			}},
-		})
-		if err != nil {
-			t.Fatalf("write Session file %q: %v", name, err)
+		}}}); err != nil {
+			t.Fatalf("send Session file operation %q: %v", name, err)
 		}
 		for {
 			event, err := stream.Recv()
 			if err != nil {
 				t.Fatalf("receive Session file operation %q: %v", name, err)
+			}
+			if failure := event.GetFailed(); failure != nil {
+				t.Fatalf("Session file operation %q failed: %s", name, failure.GetMessage())
 			}
 			if event.GetCompleted() != nil {
 				break

@@ -102,10 +102,8 @@ func (s *SessionExecutor) Exec(ctx context.Context, operation Operation, options
 	}
 	result := &OperationResult{OperationID: operationID}
 	if opts.OnEvent != nil {
-		accepted := OperationEvent{Sequence: 1, Type: "accepted"}
-		accepted.Accepted = &struct {
-			OperationID string `json:"operationID"`
-		}{OperationID: operationID}
+		accepted := OperationEvent{Sequence: 1, Type: OperationEventTypeAccepted}
+		accepted.Accepted = &OperationAccepted{OperationID: operationID}
 		if err := opts.OnEvent(accepted); err != nil {
 			return result, err
 		}

@@ -105,15 +105,21 @@ func TestBuildDeploymentPassesSessionAdministratorLimitsToRuntimed(t *testing.T)
 		Spec:       v1alpha1.RuntimeSpec{Template: runtimePodTemplate("bash-runtime:latest")},
 	}
 	reconciler := &RuntimeReconciler{
-		SessionMaxQueueSize:        8,
-		SessionMaxOperationTimeout: 90 * time.Second,
-		SessionCloseTimeout:        12 * time.Second,
+		SessionMaxQueueSize:             8,
+		SessionMaxOperationTimeout:      90 * time.Second,
+		SessionCloseTimeout:             12 * time.Second,
+		SessionJournalTerminalTTL:       2 * time.Hour,
+		SessionJournalMaxTerminalPerRun: 5,
+		SessionJournalGCInterval:        30 * time.Second,
 	}
 	daemon := reconciler.buildDeployment(rt).Spec.Template.Spec.Containers[1]
 	for _, want := range []string{
 		"--session-max-queue-size=8",
 		"--session-max-operation-timeout=1m30s",
 		"--session-close-timeout=12s",
+		"--session-journal-terminal-ttl=2h0m0s",
+		"--session-journal-max-terminal-per-run=5",
+		"--session-journal-gc-interval=30s",
 	} {
 		if !slices.Contains(daemon.Args, want) {
 			t.Errorf("daemon args = %v, missing %q", daemon.Args, want)

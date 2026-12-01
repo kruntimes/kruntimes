@@ -1,4 +1,5 @@
 import json
+import queue
 import signal
 import subprocess
 import tempfile
@@ -19,8 +20,66 @@ from server import (
 )
 
 
+_SESSION_STATUS_CODES = {code.value[0]: code for code in grpc.StatusCode}
+
+
+class SessionOperationFailed(grpc.RpcError):
+    """Raises the failed event of one Session operation as an RPC error."""
+
+    def __init__(self, failure):
+        self._failure = failure
+
+    def code(self):
+        return _SESSION_STATUS_CODES.get(
+            self._failure.code, grpc.StatusCode.UNKNOWN
+        )
+
+    def details(self):
+        return self._failure.message
+
+
+class SessionStream:
+    """Drives one duplex SessionRuntime call with a request queue."""
+
+    def __init__(self, stub, identity):
+        self._requests = queue.Queue()
+        self._stream = stub.StreamSessionOperation(self._iterator())
+        self._requests.put(
+            runtime_pb2.SessionOperationInput(
+                open=runtime_pb2.SessionOperationOpen(identity=identity)
+            )
+        )
+        opened = next(self._stream)
+        if not opened.HasField("opened"):
+            raise RuntimeError("operation stream did not open")
+
+    def _iterator(self):
+        while True:
+            request = self._requests.get()
+            if request is None:
+                return
+            yield request
+
+    def submit(self, request):
+        self._requests.put(runtime_pb2.SessionOperationInput(submit=request))
+
+    def heartbeat(self):
+        self._requests.put(
+            runtime_pb2.SessionOperationInput(
+                heartbeat=runtime_pb2.SessionOperationHeartbeat()
+            )
+        )
+
+    def __iter__(self):
+        return iter(self._stream)
+
+    def cancel(self):
+        self._requests.put(None)
+        self._stream.cancel()
+
+
 class SessionTestStub:
-    """Test adapter over the stream-only SessionRuntime API."""
+    """Test adapter over the duplex SessionRuntime API."""
 
     def __init__(self, stub):
         self._stub = stub
@@ -28,24 +87,40 @@ class SessionTestStub:
     def __getattr__(self, name):
         return getattr(self._stub, name)
 
+    def open_operation_stream(self, identity):
+        return SessionStream(self._stub, identity)
+
     def collect_session_operation(self, request):
-        completed = None
-        stdout = bytearray()
-        stderr = bytearray()
-        for event in self._stub.StreamSessionOperation(request):
-            if event.HasField("output"):
-                if event.output.stream == runtime_pb2.SESSION_OPERATION_OUTPUT_STREAM_STDOUT:
-                    stdout.extend(event.output.data)
-                else:
-                    stderr.extend(event.output.data)
-            if event.HasField("completed"):
-                completed = event.completed
-        if completed is None:
-            raise RuntimeError("operation stream ended without completion")
-        if completed.HasField("command"):
-            completed.command.stdout = bytes(stdout)
-            completed.command.stderr = bytes(stderr)
-        return completed
+        if not request.idempotency_key:
+            request.idempotency_key = f"python-test-{time.time_ns()}"
+        stream = self.open_operation_stream(request.identity)
+        try:
+            stream.submit(request)
+            completed = None
+            stdout = bytearray()
+            stderr = bytearray()
+            for event in stream:
+                if event.HasField("output"):
+                    if (
+                        event.output.stream
+                        == runtime_pb2.SESSION_OPERATION_OUTPUT_STREAM_STDOUT
+                    ):
+                        stdout.extend(event.output.data)
+                    else:
+                        stderr.extend(event.output.data)
+                if event.HasField("failed"):
+                    raise SessionOperationFailed(event.failed)
+                if event.HasField("completed"):
+                    completed = event.completed
+                    break
+            if completed is None:
+                raise RuntimeError("operation stream ended without completion")
+            if completed.HasField("command"):
+                completed.command.stdout = bytes(stdout)
+                completed.command.stderr = bytes(stderr)
+            return completed
+        finally:
+            stream.cancel()
 
 
 class TestPythonRuntime(unittest.TestCase):
@@ -140,11 +215,26 @@ class TestPythonRuntime(unittest.TestCase):
             runtime_pb2.GetSessionStatusRequest(identity=identity)
         )
         self.assertEqual(current.state, runtime_pb2.SESSION_STATE_READY)
-        lease_before = current.last_lease_heartbeat_unix_nano
-        current = self.session_stub.RenewSessionLease(
-            runtime_pb2.RenewSessionLeaseRequest(identity=identity)
-        )
-        self.assertGreater(current.last_lease_heartbeat_unix_nano, lease_before)
+        stream = self.session_stub.open_operation_stream(identity)
+        try:
+            current = self.session_stub.GetSessionStatus(
+                runtime_pb2.GetSessionStatusRequest(identity=identity)
+            )
+            after_open = current.last_lease_heartbeat_unix_nano
+            time.sleep(0.001)
+            stream.heartbeat()
+            deadline = time.monotonic() + 2
+            while True:
+                current = self.session_stub.GetSessionStatus(
+                    runtime_pb2.GetSessionStatusRequest(identity=identity)
+                )
+                if current.last_lease_heartbeat_unix_nano > after_open:
+                    break
+                if time.monotonic() > deadline:
+                    self.fail("Session heartbeat frame did not renew the lease")
+                time.sleep(0.01)
+        finally:
+            stream.cancel()
         self.session_stub.CloseSession(runtime_pb2.CloseSessionRequest(identity=identity))
         self.session_stub.CloseSession(runtime_pb2.CloseSessionRequest(identity=identity))
         with self.assertRaises(grpc.RpcError) as ctx:
@@ -254,14 +344,24 @@ class TestPythonRuntime(unittest.TestCase):
             assigned_pod_uid="pod-a",
         )
         output_size = SESSION_OPERATION_OUTPUT_CHUNK_BYTES * 2 + 1
-        events = list(self.session_stub.StreamSessionOperation(
-            runtime_pb2.SessionOperationRequest(
-                identity=identity,
-                command=runtime_pb2.SessionCommand(
-                    argv=["python", "-c", f"import sys; sys.stdout.buffer.write(b'x' * {output_size})"],
+        stream = self.session_stub.open_operation_stream(identity)
+        try:
+            stream.submit(
+                runtime_pb2.SessionOperationRequest(
+                    identity=identity,
+                    idempotency_key="chunks",
+                    command=runtime_pb2.SessionCommand(
+                        argv=["python", "-c", f"import sys; sys.stdout.buffer.write(b'x' * {output_size})"],
+                    ),
                 ),
             )
-        ))
+            events = []
+            for event in stream:
+                events.append(event)
+                if event.HasField("completed"):
+                    break
+        finally:
+            stream.cancel()
         chunks = [event.output.data for event in events if event.HasField("output")]
         self.assertEqual(b"".join(chunks), b"x" * output_size)
         self.assertTrue(all(len(chunk) <= SESSION_OPERATION_OUTPUT_CHUNK_BYTES for chunk in chunks))
@@ -271,13 +371,15 @@ class TestPythonRuntime(unittest.TestCase):
         self._register_session(session_dir)
         identity = runtime_pb2.SessionIdentity(run_uid="session-run", assigned_pod_uid="pod-a")
         started = time.monotonic()
-        stream = self.session_stub.StreamSessionOperation(
-            runtime_pb2.SessionOperationRequest(
-                identity=identity,
-                command=runtime_pb2.SessionCommand(argv=["python", "-u", "-c", "import time; print('ready'); time.sleep(2)"]),
-            )
-        )
+        stream = self.session_stub.open_operation_stream(identity)
         try:
+            stream.submit(
+                runtime_pb2.SessionOperationRequest(
+                    identity=identity,
+                    idempotency_key="streaming",
+                    command=runtime_pb2.SessionCommand(argv=["python", "-u", "-c", "import time; print('ready'); time.sleep(2)"]),
+                ),
+            )
             output = next(event for event in stream if event.HasField("output"))
             self.assertEqual(output.output.data, b"ready\n")
             self.assertLess(time.monotonic() - started, 1.5)

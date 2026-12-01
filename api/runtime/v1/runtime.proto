@@ -41,11 +41,11 @@ service SessionRuntime {
     rpc RegisterSession(RegisterSessionRequest) returns (SessionStatus);
     // GetSessionStatus returns local session state for recovery and idle checks.
     rpc GetSessionStatus(GetSessionStatusRequest) returns (SessionStatus);
-    // RenewSessionLease records a server-observed connection heartbeat to renew the lease.
-    rpc RenewSessionLease(RenewSessionLeaseRequest) returns (SessionStatus);
-    // StreamSessionOperation executes one mutation and emits ordered progress and
-    // terminal events. The owner runtimed serializes the operation.
-    rpc StreamSessionOperation(SessionOperationRequest) returns (stream SessionOperationEvent);
+    // StreamSessionOperation opens one duplex operation channel for a Session
+    // connection. The first client message must be open; later messages submit
+    // operations, cancel the active operation, or renew the Session lease. The
+    // owner runtimed serializes operations and assigns event sequences.
+    rpc StreamSessionOperation(stream SessionOperationInput) returns (stream SessionOperationEvent);
     // ReadSessionFile returns bounded contents of one workspace-relative file.
     rpc ReadSessionFile(ReadSessionFileRequest) returns (ReadSessionFileResponse);
     // ListSessionFiles lists workspace-relative directory entries.
@@ -224,11 +224,6 @@ message GetSessionStatusRequest {
     SessionIdentity identity = 1;
 }
 
-message RenewSessionLeaseRequest {
-    // Immutable assignment identity for the connected Session Run.
-    SessionIdentity identity = 1;
-}
-
 message SessionStatus {
     // Immutable assignment identity of the local session.
     SessionIdentity identity = 1;
@@ -243,11 +238,45 @@ message SessionStatus {
     int64 last_lease_heartbeat_unix_nano = 5;
 }
 
-// SessionOperationRequest carries exactly one mutation. Owner runtimed
-// serializes it in the session queue and applies policy before calling the
-// local Runtime Server.
+// SessionOperationInput is one client message on a duplex Session operation
+// stream. Open must be the first message; later messages submit operations,
+// cancel the active operation, or renew the Session lease.
+message SessionOperationInput {
+    oneof input {
+        // Open binds the stream to one Session assignment.
+        SessionOperationOpen open = 1;
+        // Submit admits one operation to the owner runtimed FIFO queue, or
+        // attaches to an existing operation when after_sequence is set and no
+        // operation payload is present.
+        SessionOperationRequest submit = 2;
+        // Cancel cancels the active operation without closing the stream.
+        SessionOperationCancel cancel = 3;
+        // Heartbeat renews the Session lease. It carries no client timestamp;
+        // the receiver records its own server-observed time.
+        SessionOperationHeartbeat heartbeat = 4;
+    }
+}
+
+message SessionOperationOpen {
+    // Immutable assignment identity for the Session Run owning this stream.
+    SessionIdentity identity = 1;
+}
+
+message SessionOperationCancel {
+    // OperationID identifies the in-flight operation to cancel.
+    string operation_id = 1;
+}
+
+message SessionOperationHeartbeat {}
+
+// SessionOperationRequest carries exactly one mutation, or identifies an
+// existing operation to attach to when after_sequence is set and no operation
+// payload is present. Owner runtimed serializes mutations in the session queue
+// and applies policy before calling the local Runtime Server.
 message SessionOperationRequest {
-    // Immutable assignment identity for the Session Run receiving this operation.
+    // Immutable assignment identity for the Session Run receiving this
+    // operation. It may be omitted on submit after open, where the stream
+    // identity is authoritative.
     SessionIdentity identity = 1;
     oneof operation {
         // Executes one command in the session workspace.
@@ -265,10 +294,11 @@ message SessionOperationRequest {
     // assigned by the Console when the caller does not provide one.
     // Reusing a key with different operation contents is rejected.
     string idempotency_key = 7;
-    // ResumeAfterSequence requests retained events strictly after this cursor.
-    // It is only valid for StreamSessionOperation and must not be combined with
-    // a new operation payload.
-    int64 resume_after_sequence = 8;
+    // AfterSequence attaches to an existing operation's retained event stream
+    // strictly after this cursor. It requires idempotency_key and must not be
+    // combined with a new operation payload. Attaching replays retained events
+    // and then follows live events; it never re-executes the operation.
+    int64 after_sequence = 8;
 }
 
 message SessionCommand {
@@ -296,11 +326,19 @@ message SessionOperationResult {
 }
 
 // SessionOperationEvent is one ordered event emitted while a Session operation
-// is active. Owner runtimed assigns sequence to every event before forwarding it
-// to callers.
+// is active. Owner runtimed assigns sequence to every operation event before
+// forwarding it to callers. Runtime Servers echo the submitted idempotency key
+// as operation_id on every event they emit.
 message SessionOperationEvent {
+    // Sequence is zero for the stream-level opened event and starts at one for
+    // each operation.
     int64 sequence = 1;
+    // OperationID identifies the operation this event belongs to. It is empty
+    // on the stream-level opened event.
+    string operation_id = 7;
     oneof event {
+        // Opened is emitted exactly once, after open, before any operation event.
+        SessionOperationOpened opened = 8;
         // Accepted is emitted after runtimed has admitted the operation to its
         // per-Session FIFO queue.
         SessionOperationAccepted accepted = 2;
@@ -317,8 +355,15 @@ message SessionOperationEvent {
     }
 }
 
+message SessionOperationOpened {
+    // LastLeaseHeartbeatUnixNano is the server-observed lease timestamp
+    // recorded when the stream was opened.
+    int64 last_lease_heartbeat_unix_nano = 1;
+}
+
 message SessionOperationAccepted {
-    // OperationID is the durable opaque handle used to resume this operation.
+    // OperationID is the durable opaque handle used to attach to this
+    // operation's retained event stream.
     string operation_id = 1;
 }
 

@@ -1,4 +1,4 @@
-package runtimed
+package session
 
 import (
 	"bytes"
@@ -25,11 +25,11 @@ func TestSessionOperationStoreRetainsMoreThanSixtyFourOutputEvents(t *testing.T)
 	}
 	apiClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "session", Namespace: "default", UID: types.UID("run-uid")}}
-	store := newSessionOperationStore(apiClient, apiClient)
+	store := NewOperationStore(NewConfigMapJournalBackend(apiClient, apiClient, "default"), JournalRetention{})
 	if _, created, err := store.Begin(t.Context(), run, "large-output", "digest"); err != nil || !created {
 		t.Fatalf("Begin() = created %t, err %v", created, err)
 	}
-	if err := store.Append(t.Context(), run, "large-output", sessionOperationAccepted(1, "large-output")); err != nil {
+	if err := store.Append(t.Context(), run, "large-output", testAcceptedEvent(1, "large-output")); err != nil {
 		t.Fatal(err)
 	}
 	for sequence := int64(2); sequence <= 80; sequence++ {
@@ -42,7 +42,7 @@ func TestSessionOperationStoreRetainsMoreThanSixtyFourOutputEvents(t *testing.T)
 	if err := store.Append(t.Context(), run, "large-output", completed); err != nil {
 		t.Fatalf("append completion after large output: %v", err)
 	}
-	if record, err := newSessionOperationStore(apiClient, apiClient).Record(t.Context(), run, "large-output"); err != nil || !record.Terminal || len(record.Events) != 81 {
+	if record, err := NewOperationStore(NewConfigMapJournalBackend(apiClient, apiClient, "default"), JournalRetention{}).Record(t.Context(), run, "large-output"); err != nil || !record.Terminal || len(record.Events) != 81 {
 		t.Fatalf("replayed large output = %#v, err %v", record, err)
 	}
 }
@@ -57,11 +57,11 @@ func TestSessionOperationStorePersistsAndReplaysEvents(t *testing.T) {
 	}
 	apiClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "session", Namespace: "default", UID: types.UID("run-uid")}}
-	store := newSessionOperationStore(apiClient, apiClient)
+	store := NewOperationStore(NewConfigMapJournalBackend(apiClient, apiClient, "default"), JournalRetention{})
 	if _, created, err := store.Begin(t.Context(), run, "turn-1", "digest"); err != nil || !created {
 		t.Fatalf("Begin() = created %t, err %v", created, err)
 	}
-	accepted := sessionOperationAccepted(1, "turn-1")
+	accepted := testAcceptedEvent(1, "turn-1")
 	completed := &pb.SessionOperationEvent{Sequence: 2, Event: &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{Command: &pb.SessionCommandResult{ExitCode: 0}}}}
 	if err := store.Append(t.Context(), run, "turn-1", accepted); err != nil {
 		t.Fatalf("append accepted: %v", err)
@@ -72,7 +72,7 @@ func TestSessionOperationStorePersistsAndReplaysEvents(t *testing.T) {
 
 	// A fresh store simulates a runtimed restart. It has no in-memory state but
 	// can still replay the durable journal exactly from a cursor.
-	restarted := newSessionOperationStore(apiClient, apiClient)
+	restarted := NewOperationStore(NewConfigMapJournalBackend(apiClient, apiClient, "default"), JournalRetention{})
 	events, updates, cancel, err := restarted.Subscribe(context.Background(), run, "turn-1", 1)
 	if err != nil {
 		t.Fatalf("Subscribe() error = %v", err)
@@ -88,7 +88,7 @@ func TestSessionOperationStorePersistsAndReplaysEvents(t *testing.T) {
 
 func TestSessionOperationStoreRejectsIdempotencyKeyReuse(t *testing.T) {
 	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Namespace: "default", UID: types.UID("run-uid")}}
-	store := newSessionOperationStore(nil, nil)
+	store := NewOperationStore(NewMemoryJournalBackend(), JournalRetention{})
 	if _, _, err := store.Begin(t.Context(), run, "turn", "first"); err != nil {
 		t.Fatal(err)
 	}

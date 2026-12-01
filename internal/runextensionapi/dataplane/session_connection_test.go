@@ -18,9 +18,26 @@ func TestDecodeSessionConnectionMessage(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := decodeSessionConnectionMessage([]byte(test.payload))
+			message, err := decodeSessionConnectionMessage([]byte(test.payload))
 			if (err != nil) != test.wantErr {
 				t.Fatalf("decode error = %v, wantErr %v", err, test.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			switch test.name {
+			case "send":
+				if message.Operation == nil || message.Operation.Command == nil || message.Operation.Command.Shell != "pwd" {
+					t.Fatalf("send operation = %#v", message.Operation)
+				}
+			case "cancel":
+				if message.OperationID != "operation-1" {
+					t.Fatalf("cancel operation ID = %q", message.OperationID)
+				}
+			case "heartbeat":
+				if message.Operation != nil || message.OperationID != "" {
+					t.Fatalf("heartbeat frame = %#v", message)
+				}
 			}
 		})
 	}

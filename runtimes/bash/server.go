@@ -133,6 +133,11 @@ type Server struct {
 	workDir     string
 	outputLimit int
 
+	// sessionStreams tracks open duplex operation streams so CloseSession can
+	// terminate them before local state is removed.
+	sessionStreamsMu sync.Mutex
+	sessionStreams   map[string]map[*sessionStream]struct{}
+
 	// sessionTerminationGrace bounds the graceful SIGTERM period for Session
 	// commands before their process group is force-killed.
 	sessionTerminationGrace time.Duration
@@ -165,6 +170,7 @@ func newServer(workDir string, outputLimit int, sessionTerminationGrace time.Dur
 		executions:              make(map[string]*executionEntry),
 		functions:               make(map[string]*functionEntry),
 		sessions:                make(map[string]*sessionEntry),
+		sessionStreams:          make(map[string]map[*sessionStream]struct{}),
 		workDir:                 workDir,
 		outputLimit:             outputLimit,
 		sessionTerminationGrace: sessionTerminationGrace,

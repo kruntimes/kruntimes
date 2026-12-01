@@ -555,7 +555,6 @@ var FunctionRuntime_ServiceDesc = grpc.ServiceDesc{
 const (
 	SessionRuntime_RegisterSession_FullMethodName        = "/executor.v1.SessionRuntime/RegisterSession"
 	SessionRuntime_GetSessionStatus_FullMethodName       = "/executor.v1.SessionRuntime/GetSessionStatus"
-	SessionRuntime_RenewSessionLease_FullMethodName      = "/executor.v1.SessionRuntime/RenewSessionLease"
 	SessionRuntime_StreamSessionOperation_FullMethodName = "/executor.v1.SessionRuntime/StreamSessionOperation"
 	SessionRuntime_ReadSessionFile_FullMethodName        = "/executor.v1.SessionRuntime/ReadSessionFile"
 	SessionRuntime_ListSessionFiles_FullMethodName       = "/executor.v1.SessionRuntime/ListSessionFiles"
@@ -576,11 +575,11 @@ type SessionRuntimeClient interface {
 	RegisterSession(ctx context.Context, in *RegisterSessionRequest, opts ...grpc.CallOption) (*SessionStatus, error)
 	// GetSessionStatus returns local session state for recovery and idle checks.
 	GetSessionStatus(ctx context.Context, in *GetSessionStatusRequest, opts ...grpc.CallOption) (*SessionStatus, error)
-	// RenewSessionLease records a server-observed connection heartbeat to renew the lease.
-	RenewSessionLease(ctx context.Context, in *RenewSessionLeaseRequest, opts ...grpc.CallOption) (*SessionStatus, error)
-	// StreamSessionOperation executes one mutation and emits ordered progress and
-	// terminal events. The owner runtimed serializes the operation.
-	StreamSessionOperation(ctx context.Context, in *SessionOperationRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionOperationEvent], error)
+	// StreamSessionOperation opens one duplex operation channel for a Session
+	// connection. The first client message must be open; later messages submit
+	// operations, cancel the active operation, or renew the Session lease. The
+	// owner runtimed serializes operations and assigns event sequences.
+	StreamSessionOperation(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SessionOperationInput, SessionOperationEvent], error)
 	// ReadSessionFile returns bounded contents of one workspace-relative file.
 	ReadSessionFile(ctx context.Context, in *ReadSessionFileRequest, opts ...grpc.CallOption) (*ReadSessionFileResponse, error)
 	// ListSessionFiles lists workspace-relative directory entries.
@@ -617,34 +616,18 @@ func (c *sessionRuntimeClient) GetSessionStatus(ctx context.Context, in *GetSess
 	return out, nil
 }
 
-func (c *sessionRuntimeClient) RenewSessionLease(ctx context.Context, in *RenewSessionLeaseRequest, opts ...grpc.CallOption) (*SessionStatus, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SessionStatus)
-	err := c.cc.Invoke(ctx, SessionRuntime_RenewSessionLease_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *sessionRuntimeClient) StreamSessionOperation(ctx context.Context, in *SessionOperationRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SessionOperationEvent], error) {
+func (c *sessionRuntimeClient) StreamSessionOperation(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SessionOperationInput, SessionOperationEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &SessionRuntime_ServiceDesc.Streams[0], SessionRuntime_StreamSessionOperation_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[SessionOperationRequest, SessionOperationEvent]{ClientStream: stream}
-	if err := x.ClientStream.SendMsg(in); err != nil {
-		return nil, err
-	}
-	if err := x.ClientStream.CloseSend(); err != nil {
-		return nil, err
-	}
+	x := &grpc.GenericClientStream[SessionOperationInput, SessionOperationEvent]{ClientStream: stream}
 	return x, nil
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type SessionRuntime_StreamSessionOperationClient = grpc.ServerStreamingClient[SessionOperationEvent]
+type SessionRuntime_StreamSessionOperationClient = grpc.BidiStreamingClient[SessionOperationInput, SessionOperationEvent]
 
 func (c *sessionRuntimeClient) ReadSessionFile(ctx context.Context, in *ReadSessionFileRequest, opts ...grpc.CallOption) (*ReadSessionFileResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -690,11 +673,11 @@ type SessionRuntimeServer interface {
 	RegisterSession(context.Context, *RegisterSessionRequest) (*SessionStatus, error)
 	// GetSessionStatus returns local session state for recovery and idle checks.
 	GetSessionStatus(context.Context, *GetSessionStatusRequest) (*SessionStatus, error)
-	// RenewSessionLease records a server-observed connection heartbeat to renew the lease.
-	RenewSessionLease(context.Context, *RenewSessionLeaseRequest) (*SessionStatus, error)
-	// StreamSessionOperation executes one mutation and emits ordered progress and
-	// terminal events. The owner runtimed serializes the operation.
-	StreamSessionOperation(*SessionOperationRequest, grpc.ServerStreamingServer[SessionOperationEvent]) error
+	// StreamSessionOperation opens one duplex operation channel for a Session
+	// connection. The first client message must be open; later messages submit
+	// operations, cancel the active operation, or renew the Session lease. The
+	// owner runtimed serializes operations and assigns event sequences.
+	StreamSessionOperation(grpc.BidiStreamingServer[SessionOperationInput, SessionOperationEvent]) error
 	// ReadSessionFile returns bounded contents of one workspace-relative file.
 	ReadSessionFile(context.Context, *ReadSessionFileRequest) (*ReadSessionFileResponse, error)
 	// ListSessionFiles lists workspace-relative directory entries.
@@ -717,10 +700,7 @@ func (UnimplementedSessionRuntimeServer) RegisterSession(context.Context, *Regis
 func (UnimplementedSessionRuntimeServer) GetSessionStatus(context.Context, *GetSessionStatusRequest) (*SessionStatus, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSessionStatus not implemented")
 }
-func (UnimplementedSessionRuntimeServer) RenewSessionLease(context.Context, *RenewSessionLeaseRequest) (*SessionStatus, error) {
-	return nil, status.Error(codes.Unimplemented, "method RenewSessionLease not implemented")
-}
-func (UnimplementedSessionRuntimeServer) StreamSessionOperation(*SessionOperationRequest, grpc.ServerStreamingServer[SessionOperationEvent]) error {
+func (UnimplementedSessionRuntimeServer) StreamSessionOperation(grpc.BidiStreamingServer[SessionOperationInput, SessionOperationEvent]) error {
 	return status.Error(codes.Unimplemented, "method StreamSessionOperation not implemented")
 }
 func (UnimplementedSessionRuntimeServer) ReadSessionFile(context.Context, *ReadSessionFileRequest) (*ReadSessionFileResponse, error) {
@@ -789,34 +769,12 @@ func _SessionRuntime_GetSessionStatus_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
-func _SessionRuntime_RenewSessionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RenewSessionLeaseRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(SessionRuntimeServer).RenewSessionLease(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: SessionRuntime_RenewSessionLease_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(SessionRuntimeServer).RenewSessionLease(ctx, req.(*RenewSessionLeaseRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _SessionRuntime_StreamSessionOperation_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(SessionOperationRequest)
-	if err := stream.RecvMsg(m); err != nil {
-		return err
-	}
-	return srv.(SessionRuntimeServer).StreamSessionOperation(m, &grpc.GenericServerStream[SessionOperationRequest, SessionOperationEvent]{ServerStream: stream})
+	return srv.(SessionRuntimeServer).StreamSessionOperation(&grpc.GenericServerStream[SessionOperationInput, SessionOperationEvent]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type SessionRuntime_StreamSessionOperationServer = grpc.ServerStreamingServer[SessionOperationEvent]
+type SessionRuntime_StreamSessionOperationServer = grpc.BidiStreamingServer[SessionOperationInput, SessionOperationEvent]
 
 func _SessionRuntime_ReadSessionFile_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ReadSessionFileRequest)
@@ -888,10 +846,6 @@ var SessionRuntime_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _SessionRuntime_GetSessionStatus_Handler,
 		},
 		{
-			MethodName: "RenewSessionLease",
-			Handler:    _SessionRuntime_RenewSessionLease_Handler,
-		},
-		{
 			MethodName: "ReadSessionFile",
 			Handler:    _SessionRuntime_ReadSessionFile_Handler,
 		},
@@ -909,6 +863,7 @@ var SessionRuntime_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "StreamSessionOperation",
 			Handler:       _SessionRuntime_StreamSessionOperation_Handler,
 			ServerStreams: true,
+			ClientStreams: true,
 		},
 	},
 	Metadata: "api/runtime/v1/runtime.proto",

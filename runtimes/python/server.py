@@ -62,6 +62,41 @@ if not callable(handler):
 """
 
 
+class SessionOperationError(Exception):
+    """A terminal per-operation error delivered as a failed Session event."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _session_failed_event(operation_id, code, message):
+    return runtime_pb2.SessionOperationEvent(
+        operation_id=operation_id,
+        failed=runtime_pb2.SessionOperationFailure(
+            code=code.value[0],
+            message=message,
+        ),
+    )
+
+
+def _completed_session_event(operation_id):
+    return runtime_pb2.SessionOperationEvent(
+        operation_id=operation_id,
+        completed=runtime_pb2.SessionOperationResult(),
+    )
+
+
+def _session_file_error(operation, error):
+    code = (
+        grpc.StatusCode.NOT_FOUND
+        if isinstance(error, FileNotFoundError)
+        else grpc.StatusCode.INTERNAL
+    )
+    return SessionOperationError(code, f"{operation} session file: {error}")
+
+
 class BoundedBuffer:
     def __init__(self, limit=DEFAULT_OUTPUT_LIMIT_BYTES):
         self._limit = limit
@@ -117,6 +152,8 @@ class PythonRuntime(
         self._functions_lock = threading.Lock()
         self._sessions = {}
         self._sessions_lock = threading.Lock()
+        self._session_streams = {}
+        self._session_streams_lock = threading.Lock()
 
     def Execute(self, request, context):
         task_id = request.id
@@ -408,60 +445,206 @@ class PythonRuntime(
         entry = self._match_session(request.identity, context)
         return self._session_status(entry)
 
-    def RenewSessionLease(self, request, context):
-        entry = self._match_session(request.identity, context)
-        with self._sessions_lock:
-            self._touch_session_lease(entry)
-            return self._session_status(entry)
-
-    def StreamSessionOperation(self, request, context):
-        entry = self._match_session(request.identity, context)
-        operation = request.WhichOneof("operation")
-        if operation == "command":
-            events = queue.Queue()
-
-            def emit(stream, data):
-                for event in self._session_output_events(stream, data):
-                    events.put(event)
-
-            def execute():
-                try:
-                    result = self._execute_session_command(entry, request.command, context, emit)
-                    events.put(("completed", result))
-                except Exception as error:
-                    events.put(("failed", error))
-
-            threading.Thread(target=execute, daemon=True).start()
-            while True:
-                event = events.get()
-                if isinstance(event, tuple):
-                    if event[0] == "failed":
-                        raise event[1]
-                    result = event[1]
-                    break
-                yield event
-            result.stdout = b""
-            result.stderr = b""
-            yield runtime_pb2.SessionOperationEvent(
-                completed=runtime_pb2.SessionOperationResult(command=result)
-            )
-            return
-        if operation == "write_file":
-            self._write_session_file(entry, request.write_file, context)
-        elif operation == "create_directory":
-            self._create_session_directory(entry, request.create_directory, context)
-        elif operation == "delete_file":
-            self._delete_session_file(entry, request.delete_file, context)
-        elif operation == "rename_file":
-            self._rename_session_file(entry, request.rename_file, context)
-        else:
+    def StreamSessionOperation(self, request_iterator, context):
+        first = next(request_iterator, None)
+        if first is None or first.WhichOneof("input") != "open":
             context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
-                "exactly one session operation is required",
+                "session operation stream must start with open",
             )
-        yield runtime_pb2.SessionOperationEvent(
-            completed=runtime_pb2.SessionOperationResult()
-        )
+        entry = self._match_session(first.open.identity, context)
+        self._touch_session_lease(entry)
+        events = queue.Queue()
+        stop = threading.Event()
+        state = {"lock": threading.Lock(), "active": None}
+
+        def send(event):
+            if not stop.is_set():
+                events.put(event)
+
+        def reader():
+            try:
+                for item in request_iterator:
+                    kind = item.WhichOneof("input")
+                    if kind == "submit":
+                        self._start_session_stream_operation(
+                            entry, item.submit, state, send
+                        )
+                    elif kind == "cancel":
+                        with state["lock"]:
+                            active = state["active"]
+                        if active is not None and (
+                            not item.cancel.operation_id
+                            or item.cancel.operation_id == active["id"]
+                        ):
+                            active["cancel"].set()
+                    elif kind == "heartbeat":
+                        self._touch_session_lease(entry)
+                    else:
+                        send(
+                            _session_failed_event(
+                                "",
+                                grpc.StatusCode.INVALID_ARGUMENT,
+                                "session operation stream is already open",
+                            )
+                        )
+                        break
+            except grpc.RpcError:
+                pass
+            finally:
+                stop.set()
+                events.put(None)
+
+        self._register_session_stream(entry, stop, events)
+        threading.Thread(target=reader, daemon=True).start()
+        try:
+            yield runtime_pb2.SessionOperationEvent(
+                opened=runtime_pb2.SessionOperationOpened(
+                    last_lease_heartbeat_unix_nano=entry[
+                        "last_lease_heartbeat_unix_nano"
+                    ],
+                )
+            )
+            while True:
+                event = events.get()
+                if event is None:
+                    break
+                yield event
+        finally:
+            stop.set()
+            self._unregister_session_stream(stop)
+            with state["lock"]:
+                active = state["active"]
+            if active is not None:
+                active["cancel"].set()
+
+    def _start_session_stream_operation(self, entry, request, state, send):
+        operation_id = request.idempotency_key
+        if not operation_id:
+            send(
+                _session_failed_event(
+                    "",
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    "session operation idempotency key is required",
+                )
+            )
+            return
+        if request.WhichOneof("operation") is None:
+            send(
+                _session_failed_event(
+                    operation_id,
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    "session operation payload is required",
+                )
+            )
+            return
+        with state["lock"]:
+            if state["active"] is not None:
+                send(
+                    _session_failed_event(
+                        operation_id,
+                        grpc.StatusCode.FAILED_PRECONDITION,
+                        "session operation is already active",
+                    )
+                )
+                return
+            cancel = threading.Event()
+            state["active"] = {"id": operation_id, "cancel": cancel}
+
+        def finish():
+            with state["lock"]:
+                if (
+                    state["active"] is not None
+                    and state["active"]["id"] == operation_id
+                ):
+                    state["active"] = None
+
+        def execute():
+            try:
+                self._execute_session_stream_operation(
+                    entry, request, operation_id, cancel, send, finish
+                )
+            finally:
+                finish()
+
+        threading.Thread(target=execute, daemon=True).start()
+
+    def _execute_session_stream_operation(
+        self, entry, request, operation_id, cancel_event, send, finish
+    ):
+        def emit(stream, data):
+            for event in self._session_output_events(stream, data):
+                event.operation_id = operation_id
+                send(event)
+
+        def terminal(event):
+            # Clear the active operation before the terminal event reaches the
+            # owner so a following submit cannot race the executor cleanup.
+            finish()
+            send(event)
+
+        try:
+            operation = request.WhichOneof("operation")
+            if operation == "command":
+                result = self._execute_session_command(
+                    entry, request.command, cancel_event, emit
+                )
+                result.stdout = b""
+                result.stderr = b""
+                terminal(
+                    runtime_pb2.SessionOperationEvent(
+                        operation_id=operation_id,
+                        completed=runtime_pb2.SessionOperationResult(command=result),
+                    )
+                )
+            elif operation == "write_file":
+                self._write_session_file(entry, request.write_file)
+                terminal(_completed_session_event(operation_id))
+            elif operation == "create_directory":
+                self._create_session_directory(entry, request.create_directory)
+                terminal(_completed_session_event(operation_id))
+            elif operation == "delete_file":
+                self._delete_session_file(entry, request.delete_file)
+                terminal(_completed_session_event(operation_id))
+            elif operation == "rename_file":
+                self._rename_session_file(entry, request.rename_file)
+                terminal(_completed_session_event(operation_id))
+            else:
+                raise SessionOperationError(
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    "exactly one session operation is required",
+                )
+        except SessionOperationError as error:
+            terminal(_session_failed_event(operation_id, error.code, error.message))
+        except Exception as error:
+            terminal(
+                _session_failed_event(
+                    operation_id, grpc.StatusCode.INTERNAL, str(error)
+                )
+            )
+
+    def _register_session_stream(self, entry, stop, events):
+        with self._session_streams_lock:
+            self._session_streams[id(stop)] = {
+                "run_uid": entry["identity"].run_uid,
+                "stop": stop,
+                "events": events,
+            }
+
+    def _unregister_session_stream(self, stop):
+        with self._session_streams_lock:
+            self._session_streams.pop(id(stop), None)
+
+    def _close_session_streams(self, run_uid):
+        with self._session_streams_lock:
+            streams = [
+                value
+                for value in self._session_streams.values()
+                if value["run_uid"] == run_uid
+            ]
+        for stream in streams:
+            stream["stop"].set()
+            stream["events"].put(None)
 
     @staticmethod
     def _session_output_events(stream, data):
@@ -473,9 +656,9 @@ class PythonRuntime(
                 )
             )
 
-    def _execute_session_command(self, entry, request, context, emit=None):
+    def _execute_session_command(self, entry, request, cancel_event, emit=None):
         if bool(request.argv) == bool(request.shell):
-            context.abort(
+            raise SessionOperationError(
                 grpc.StatusCode.INVALID_ARGUMENT,
                 "exactly one of argv or shell is required",
             )
@@ -486,7 +669,9 @@ class PythonRuntime(
                 allow_root=True,
             )
         except ValueError as error:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+            raise SessionOperationError(
+                grpc.StatusCode.INVALID_ARGUMENT, str(error)
+            ) from error
 
         command = ["bash", "-c", request.shell] if request.shell else list(request.argv)
         env = os.environ.copy()
@@ -505,13 +690,25 @@ class PythonRuntime(
                 start_new_session=True,
             )
         except OSError as error:
-            context.abort(grpc.StatusCode.INTERNAL, f"start session command: {error}")
+            raise SessionOperationError(
+                grpc.StatusCode.INTERNAL, f"start session command: {error}"
+            ) from error
 
-        def cancel_process():
-            if process.poll() is None:
-                self._stop_session_process(process)
+        stop_lock = threading.Lock()
+        stopped = {"value": False}
 
-        context.add_callback(cancel_process)
+        def stop_process():
+            with stop_lock:
+                if stopped["value"] or process.poll() is not None:
+                    return
+                stopped["value"] = True
+            self._stop_session_process(process)
+
+        def watch_cancel():
+            cancel_event.wait()
+            stop_process()
+
+        threading.Thread(target=watch_cancel, daemon=True).start()
         stdout_thread = threading.Thread(
             target=self._read_session_stream,
             args=(process.stdout, stdout, emit, runtime_pb2.SESSION_OPERATION_OUTPUT_STREAM_STDOUT),
@@ -529,12 +726,14 @@ class PythonRuntime(
             if process.stdin is not None:
                 process.stdin.write(request.stdin)
                 process.stdin.close()
-            timeout = self._session_command_timeout(request.timeout_millis, context)
+            timeout = request.timeout_millis / 1000 if request.timeout_millis > 0 else None
             process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            self._stop_session_process(process)
+            stop_process()
         finally:
+            if cancel_event.is_set() and process.poll() is None:
+                stop_process()
             stdout_thread.join()
             stderr_thread.join()
         if emit is not None:
@@ -543,6 +742,10 @@ class PythonRuntime(
             if stderr.truncated:
                 emit(runtime_pb2.SESSION_OPERATION_OUTPUT_STREAM_STDERR, OUTPUT_TRUNCATED_MARKER.encode())
         self._touch_session(entry)
+        if cancel_event.is_set() and not timed_out:
+            raise SessionOperationError(
+                grpc.StatusCode.CANCELED, "session operation canceled"
+            )
         return runtime_pb2.SessionCommandResult(
             exit_code=-1 if timed_out else process.returncode,
             stdout=stdout.snapshot().encode(),
@@ -594,9 +797,9 @@ class PythonRuntime(
             next_page_token=next_page_token,
         )
 
-    def _write_session_file(self, entry, request, context):
+    def _write_session_file(self, entry, request):
         if len(request.contents) > self.output_limit:
-            context.abort(
+            raise SessionOperationError(
                 grpc.StatusCode.RESOURCE_EXHAUSTED,
                 "file contents exceed the Runtime Server transfer limit",
             )
@@ -611,29 +814,31 @@ class PythonRuntime(
                 path = self._session_path(entry, request.path)
             path.write_bytes(request.contents)
         except ValueError as error:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+            raise SessionOperationError(
+                grpc.StatusCode.INVALID_ARGUMENT, str(error)
+            ) from error
         except OSError as error:
-            self._abort_session_file_error(context, "write", error)
+            raise _session_file_error("write", error) from error
         self._touch_session(entry)
-        return None
 
-    def _create_session_directory(self, entry, request, context):
+    def _create_session_directory(self, entry, request):
         try:
             path = self._session_path(entry, request.path, allow_missing_parent=True)
             path.mkdir(parents=True, exist_ok=True)
             path = self._session_path(entry, request.path)
         except ValueError as error:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+            raise SessionOperationError(
+                grpc.StatusCode.INVALID_ARGUMENT, str(error)
+            ) from error
         except OSError as error:
-            self._abort_session_file_error(context, "create directory", error)
+            raise _session_file_error("create directory", error) from error
         self._touch_session(entry)
-        return None
 
-    def _delete_session_file(self, entry, request, context):
+    def _delete_session_file(self, entry, request):
         try:
             path = self._session_path(entry, request.path)
             if path.is_dir() and not request.recursive:
-                context.abort(
+                raise SessionOperationError(
                     grpc.StatusCode.FAILED_PRECONDITION,
                     "recursive must be true to delete a directory",
                 )
@@ -642,32 +847,41 @@ class PythonRuntime(
                 shutil.rmtree(path)
             else:
                 path.unlink()
+        except SessionOperationError:
+            raise
         except ValueError as error:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+            raise SessionOperationError(
+                grpc.StatusCode.INVALID_ARGUMENT, str(error)
+            ) from error
         except OSError as error:
-            self._abort_session_file_error(context, "delete", error)
+            raise _session_file_error("delete", error) from error
         self._touch_session(entry)
-        return None
 
-    def _rename_session_file(self, entry, request, context):
+    def _rename_session_file(self, entry, request):
         try:
             source = self._session_path(entry, request.source_path)
             destination = self._session_path(entry, request.destination_path)
             if destination.exists() or destination.is_symlink():
                 if not request.overwrite:
-                    context.abort(grpc.StatusCode.ALREADY_EXISTS, "destination already exists")
+                    raise SessionOperationError(
+                        grpc.StatusCode.ALREADY_EXISTS,
+                        "destination already exists",
+                    )
                 if destination.is_dir():
                     import shutil
                     shutil.rmtree(destination)
                 else:
                     destination.unlink()
             source.rename(destination)
+        except SessionOperationError:
+            raise
         except ValueError as error:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+            raise SessionOperationError(
+                grpc.StatusCode.INVALID_ARGUMENT, str(error)
+            ) from error
         except OSError as error:
-            self._abort_session_file_error(context, "rename", error)
+            raise _session_file_error("rename", error) from error
         self._touch_session(entry)
-        return None
 
     def CloseSession(self, request, context):
         try:
@@ -686,6 +900,7 @@ class PythonRuntime(
                 entry["state"] = runtime_pb2.SESSION_STATE_CLOSED
                 entry["last_activity_unix_nano"] = time.time_ns()
                 del self._sessions[identity.run_uid]
+        self._close_session_streams(identity.run_uid)
         return runtime_pb2.CloseSessionResponse(
             identity=self._clone_session_identity(identity),
         )
@@ -878,14 +1093,6 @@ class PythonRuntime(
                 candidates.pop()
         has_more = len(candidates) > limit
         return [path for _, path in candidates[:limit]], has_more
-
-    @staticmethod
-    def _session_command_timeout(timeout_millis, context):
-        timeout = timeout_millis / 1000 if timeout_millis > 0 else None
-        remaining = context.time_remaining()
-        if remaining is not None:
-            timeout = min(timeout, remaining) if timeout is not None else remaining
-        return timeout
 
     @staticmethod
     def _read_session_stream(stream, buffer, emit=None, output_stream=None):

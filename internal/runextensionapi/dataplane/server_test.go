@@ -8,12 +8,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/kruntimes/kruntimes/api/runextensionapi"
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
 )
@@ -182,8 +187,16 @@ func (d *fakeRuntimeDialer) DialFunction(_ context.Context, address string) (pb.
 
 type fakeSessionRuntimeClient struct {
 	pb.SessionRuntimeClient
-	list func(context.Context, *pb.ListSessionFilesRequest) (*pb.ListSessionFilesResponse, error)
-	read func(context.Context, *pb.ReadSessionFileRequest) (*pb.ReadSessionFileResponse, error)
+	list   func(context.Context, *pb.ListSessionFilesRequest) (*pb.ListSessionFilesResponse, error)
+	read   func(context.Context, *pb.ReadSessionFileRequest) (*pb.ReadSessionFileResponse, error)
+	stream func(context.Context) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error)
+}
+
+func (c *fakeSessionRuntimeClient) StreamSessionOperation(ctx context.Context, _ ...grpc.CallOption) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error) {
+	if c.stream == nil {
+		return nil, status.Error(codes.Unimplemented, "StreamSessionOperation")
+	}
+	return c.stream(ctx)
 }
 
 func (c *fakeSessionRuntimeClient) ListSessionFiles(ctx context.Context, request *pb.ListSessionFilesRequest, _ ...grpc.CallOption) (*pb.ListSessionFilesResponse, error) {
@@ -199,6 +212,113 @@ func (c *fakeSessionRuntimeClient) ReadSessionFile(ctx context.Context, request 
 	}
 	return c.read(ctx, request)
 }
+
+func TestStreamSessionForwardsDuplexFrames(t *testing.T) {
+	run := readySessionRun()
+	received := make(chan *pb.SessionOperationInput, 8)
+	events := make(chan *pb.SessionOperationEvent, 8)
+	heartbeats := make(chan struct{}, 4)
+	streamCtx, cancelStream := context.WithCancel(t.Context())
+	defer cancelStream()
+	go func() {
+		for {
+			select {
+			case input := <-received:
+				switch {
+				case input.GetOpen() != nil:
+					events <- &pb.SessionOperationEvent{Event: &pb.SessionOperationEvent_Opened{Opened: &pb.SessionOperationOpened{}}}
+				case input.GetSubmit() != nil:
+					if command := input.GetSubmit().GetCommand(); command == nil || command.GetShell() != "printf hi" {
+						t.Errorf("submit command = %#v, want shell printf hi", command)
+					}
+					operationID := input.GetSubmit().GetIdempotencyKey()
+					events <- &pb.SessionOperationEvent{Sequence: 1, OperationId: operationID, Event: &pb.SessionOperationEvent_Accepted{Accepted: &pb.SessionOperationAccepted{OperationId: operationID}}}
+					events <- &pb.SessionOperationEvent{Sequence: 2, OperationId: operationID, Event: &pb.SessionOperationEvent_Output{Output: &pb.SessionOperationOutput{Stream: pb.SessionOperationOutputStream_SESSION_OPERATION_OUTPUT_STREAM_STDOUT, Data: []byte("hi\n")}}}
+					events <- &pb.SessionOperationEvent{Sequence: 3, OperationId: operationID, Event: &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{Command: &pb.SessionCommandResult{ExitCode: 0}}}}
+				case input.GetHeartbeat() != nil:
+					heartbeats <- struct{}{}
+				}
+			case <-streamCtx.Done():
+				return
+			}
+		}
+	}()
+	dialer := &fakeRuntimeDialer{client: &fakeSessionRuntimeClient{stream: func(ctx context.Context) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error) {
+		return &dataplaneSessionStream{ctx: ctx, received: received, events: events}, nil
+	}}}
+	server := &Server{Dialer: dialer}
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server.StreamSession(w, r, run)
+	}))
+	defer httpServer.Close()
+	connection, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial Session WebSocket: %v", err)
+	}
+	defer func() { _ = connection.Close() }()
+	if err := connection.WriteJSON(map[string]any{
+		"type":      "send",
+		"operation": map[string]any{"command": map[string]any{"shell": "printf hi"}},
+	}); err != nil {
+		t.Fatalf("send Session operation: %v", err)
+	}
+	var responses []runextensionapi.OperationEvent
+	for len(responses) < 3 {
+		var event runextensionapi.OperationEvent
+		if err := connection.ReadJSON(&event); err != nil {
+			t.Fatalf("read Session event: %v", err)
+		}
+		responses = append(responses, event)
+	}
+	if responses[0].Type != runextensionapi.OperationEventTypeAccepted || responses[0].Accepted == nil || responses[0].Accepted.OperationID == "" {
+		t.Fatalf("Session accepted event = %#v", responses[0])
+	}
+	if responses[1].Type != runextensionapi.OperationEventTypeOutput || responses[1].Output == nil || responses[1].Output.Stream != "stdout" || string(responses[1].Output.Data) != "hi\n" {
+		t.Fatalf("Session output event = %#v", responses[1])
+	}
+	if responses[2].Type != runextensionapi.OperationEventTypeCompleted || responses[2].Completed == nil || responses[2].Completed.Command == nil || responses[2].Completed.Command.ExitCode != 0 {
+		t.Fatalf("Session completed event = %#v", responses[2])
+	}
+	if err := connection.WriteJSON(map[string]any{"type": "heartbeat"}); err != nil {
+		t.Fatalf("send Session heartbeat: %v", err)
+	}
+	select {
+	case <-heartbeats:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Session heartbeat was not forwarded over the duplex stream")
+	}
+}
+
+type dataplaneSessionStream struct {
+	ctx      context.Context
+	received chan *pb.SessionOperationInput
+	events   chan *pb.SessionOperationEvent
+}
+
+func (s *dataplaneSessionStream) Send(input *pb.SessionOperationInput) error {
+	select {
+	case s.received <- input:
+		return nil
+	case <-s.ctx.Done():
+		return io.EOF
+	}
+}
+
+func (s *dataplaneSessionStream) Recv() (*pb.SessionOperationEvent, error) {
+	select {
+	case event := <-s.events:
+		return event, nil
+	case <-s.ctx.Done():
+		return nil, io.EOF
+	}
+}
+
+func (*dataplaneSessionStream) Header() (metadata.MD, error) { return nil, nil }
+func (*dataplaneSessionStream) Trailer() metadata.MD         { return nil }
+func (*dataplaneSessionStream) CloseSend() error             { return nil }
+func (s *dataplaneSessionStream) Context() context.Context   { return s.ctx }
+func (*dataplaneSessionStream) SendMsg(any) error            { return nil }
+func (*dataplaneSessionStream) RecvMsg(any) error            { return io.EOF }
 
 func TestFunctionInvokeForwardsInputAndResponse(t *testing.T) {
 	run := readyFunctionRun()

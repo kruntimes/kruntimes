@@ -53,19 +53,26 @@ type CommandResult struct {
 	TimedOut bool   `json:"timedOut,omitempty"`
 }
 
+// OperationAccepted acknowledges one admitted Session operation.
+type OperationAccepted struct {
+	OperationID string `json:"operationID"`
+}
+
+// OperationCompleted carries the terminal result of one Session operation.
+type OperationCompleted struct {
+	Command *CommandResult `json:"command,omitempty"`
+}
+
 // OperationEvent is one ordered event emitted by a streaming Session operation.
+// Type is one of the OperationEventType constants.
 type OperationEvent struct {
-	Sequence int64  `json:"sequence"`
-	Type     string `json:"type"`
-	Accepted *struct {
-		OperationID string `json:"operationID"`
-	} `json:"accepted,omitempty"`
-	Output    *OperationOutput   `json:"output,omitempty"`
-	Progress  *OperationProgress `json:"progress,omitempty"`
-	Completed *struct {
-		Command *CommandResult `json:"command,omitempty"`
-	} `json:"completed,omitempty"`
-	Failed *OperationFailure `json:"failed,omitempty"`
+	Sequence  int64               `json:"sequence"`
+	Type      string              `json:"type"`
+	Accepted  *OperationAccepted  `json:"accepted,omitempty"`
+	Output    *OperationOutput    `json:"output,omitempty"`
+	Progress  *OperationProgress  `json:"progress,omitempty"`
+	Completed *OperationCompleted `json:"completed,omitempty"`
+	Failed    *OperationFailure   `json:"failed,omitempty"`
 }
 
 // OperationOutput carries bounded stdout or stderr bytes.
@@ -101,6 +108,20 @@ type SessionFileInfo struct {
 type SessionFilePage struct {
 	Entries       []SessionFileInfo `json:"entries"`
 	NextPageToken string            `json:"nextPageToken"`
+}
+
+// SessionFileContents is one bounded file read response.
+type SessionFileContents struct {
+	Contents  []byte `json:"contents"`
+	Truncated bool   `json:"truncated"`
+}
+
+// SessionStatus is the bounded readiness and metadata response for a Session
+// Run.
+type SessionStatus struct {
+	State                string `json:"state"`
+	LastActivityUnixNano int64  `json:"lastActivityUnixNano,omitempty"`
+	FatalError           string `json:"fatalError,omitempty"`
 }
 
 // FunctionInvocationResult is the bounded result of one Function invocation.

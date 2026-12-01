@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,47 +26,193 @@ import (
 
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
+	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 )
 
 func TestSessionRuntimeProxyStreamsOrderedEventsForOwner(t *testing.T) {
 	run := proxySessionRun("session-run", "bash", "pod-a", "pod-a-uid")
 	reader := newSessionProxyReader(t, run)
-	local := &sessionRuntimeClient{stream: func(_ context.Context, request *pb.SessionOperationRequest) (grpc.ServerStreamingClient[pb.SessionOperationEvent], error) {
-		if request.GetIdentity().GetRunUid() != string(run.UID) {
-			t.Fatalf("Run UID = %q, want %q", request.GetIdentity().GetRunUid(), run.UID)
-		}
-		return &fakeSessionOperationClientStream{events: []*pb.SessionOperationEvent{
-			{Sequence: 99, Event: &pb.SessionOperationEvent_Progress{Progress: &pb.SessionOperationProgress{Kind: pb.SessionOperationProgressKind_SESSION_OPERATION_PROGRESS_KIND_STATUS, Message: "running"}}},
-			{Sequence: 100, Event: &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{Command: &pb.SessionCommandResult{ExitCode: 0, Stdout: []byte("done\n")}}}},
-		}}, nil
+	runtimeInputs := make(chan *pb.SessionOperationInput, 8)
+	runtimeEvents := make(chan *pb.SessionOperationEvent, 8)
+	local := &sessionRuntimeClient{stream: func(ctx context.Context) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error) {
+		return &fakeSessionBidiStream{ctx: ctx, inputs: runtimeInputs, events: runtimeEvents}, nil
 	}}
-	proxy := newSessionRuntimeProxy(reader, reader, local, run.Namespace, "bash", "pod-a", "9093")
-	var output bytes.Buffer
+	proxy := newSessionRuntimeProxy(reader, reader, local, run.Namespace, "bash", "pod-a", "9093", session.NewOperationQueue(0, 0))
+	var output synchronizedBuffer
 	proxy.logWriter = &output
-	server := &fakeSessionOperationServer{ctx: t.Context()}
+	serverCtx, cancelServer := context.WithCancel(t.Context())
+	defer cancelServer()
+	server := &fakeSessionOperationServer{
+		ctx:    serverCtx,
+		inputs: make(chan *pb.SessionOperationInput, 8),
+		events: make(chan *pb.SessionOperationEvent, 16),
+	}
+	done := make(chan error, 1)
+	go func() { done <- proxy.StreamSessionOperation(server) }()
 
-	err := proxy.StreamSessionOperation(&pb.SessionOperationRequest{
+	server.inputs <- &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{Open: &pb.SessionOperationOpen{
+		Identity: &pb.SessionIdentity{RunUid: string(run.UID), AssignedPodUid: "pod-a-uid"},
+	}}}
+	if open := <-runtimeInputs; open.GetOpen() == nil {
+		t.Fatalf("runtime input = %#v, want open", open)
+	}
+	runtimeEvents <- &pb.SessionOperationEvent{Event: &pb.SessionOperationEvent_Opened{Opened: &pb.SessionOperationOpened{}}}
+	if event := <-server.events; event.GetOpened() == nil {
+		t.Fatalf("first external event = %#v, want opened", event)
+	}
+	if heartbeat := <-runtimeInputs; heartbeat.GetHeartbeat() == nil {
+		t.Fatalf("runtime input = %#v, want heartbeat after open", heartbeat)
+	}
+
+	server.inputs <- &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Submit{Submit: &pb.SessionOperationRequest{
 		Identity:       &pb.SessionIdentity{RunUid: string(run.UID), AssignedPodUid: "pod-a-uid"},
 		IdempotencyKey: "stream-test",
 		Operation:      &pb.SessionOperationRequest_Command{Command: &pb.SessionCommand{Argv: []string{"echo", "done"}}},
-	}, server)
-	if err != nil {
-		t.Fatalf("StreamSessionOperation() error = %v", err)
+	}}}
+	submit := <-runtimeInputs
+	if submit.GetSubmit().GetIdempotencyKey() != "stream-test" {
+		t.Fatalf("runtime submit = %#v", submit)
 	}
-	if len(server.events) != 3 {
-		t.Fatalf("events = %#v", server.events)
+	runtimeEvents <- &pb.SessionOperationEvent{
+		OperationId: "stream-test",
+		Event:       &pb.SessionOperationEvent_Progress{Progress: &pb.SessionOperationProgress{Kind: pb.SessionOperationProgressKind_SESSION_OPERATION_PROGRESS_KIND_STATUS, Message: "running"}},
 	}
-	for index, event := range server.events {
+	runtimeEvents <- &pb.SessionOperationEvent{
+		OperationId: "stream-test",
+		Event:       &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{Command: &pb.SessionCommandResult{ExitCode: 0, Stdout: []byte("done\n")}}},
+	}
+
+	var events []*pb.SessionOperationEvent
+	for len(events) < 3 {
+		select {
+		case event := <-server.events:
+			events = append(events, event)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for events; got %#v", events)
+		}
+	}
+	for index, event := range events {
 		if want := int64(index + 1); event.GetSequence() != want {
 			t.Fatalf("event %d sequence = %d, want %d", index, event.GetSequence(), want)
 		}
+		if event.GetOperationId() != "stream-test" {
+			t.Fatalf("event %d operation ID = %q, want stream-test", index, event.GetOperationId())
+		}
 	}
-	if server.events[0].GetAccepted() == nil || server.events[1].GetProgress().GetMessage() != "running" || string(server.events[2].GetCompleted().GetCommand().GetStdout()) != "done\n" {
-		t.Fatalf("events = %#v", server.events)
+	if events[0].GetAccepted() == nil || events[1].GetProgress().GetMessage() != "running" || string(events[2].GetCompleted().GetCommand().GetStdout()) != "done\n" {
+		t.Fatalf("events = %#v", events)
+	}
+
+	cancelServer()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StreamSessionOperation() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StreamSessionOperation did not return after the stream closed")
+	}
+	// The operation goroutine emits its audit log after the terminal event, so
+	// wait for it before reading the shared log buffer.
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(output.String(), `"audit"`) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	lines := decodeSessionLogLines(t, output.String())
 	if len(lines) != 2 || lines[0].Stream != "stdout" || lines[0].Message != "done" || lines[1].Stream != "audit" {
 		t.Fatalf("streaming operation logs = %#v", lines)
+	}
+}
+
+func TestNewSessionRuntimeProxyRetainsInjectedQueue(t *testing.T) {
+	run := proxySessionRun("session-run", "bash", "pod-a", "pod-a-uid")
+	reader := newSessionProxyReader(t, run)
+	queue := session.NewOperationQueue(0, 0)
+	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "pod-a", "9093", queue)
+	if proxy.operationQueue != queue {
+		t.Fatal("proxy did not retain the injected queue")
+	}
+}
+
+func TestSessionRuntimeProxyForwardsDuplexStreamToOwner(t *testing.T) {
+	run := proxySessionRun("session-run", "bash", "pod-b", "pod-b-uid")
+	owner := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pod-b",
+			Namespace: run.Namespace,
+			UID:       types.UID("pod-b-uid"),
+			Labels:    map[string]string{"runtime": "bash"},
+		},
+		Status: corev1.PodStatus{PodIP: "10.0.0.2"},
+	}
+	reader := newSessionProxyReader(t, run, owner)
+	peerInputs := make(chan *pb.SessionOperationInput, 8)
+	peerEvents := make(chan *pb.SessionOperationEvent, 8)
+	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "pod-a", "9093", session.NewOperationQueue(0, 0))
+	proxy.dialPeer = func(ctx context.Context, address string) (pb.SessionRuntimeClient, io.Closer, error) {
+		if address != net.JoinHostPort(owner.Status.PodIP, "9093") {
+			t.Fatalf("peer address = %q", address)
+		}
+		return &sessionRuntimeClient{stream: func(streamCtx context.Context) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error) {
+			values, _ := metadata.FromOutgoingContext(streamCtx)
+			if len(values.Get(sessionForwardedMetadataKey)) == 0 {
+				t.Fatal("missing forwarding marker")
+			}
+			return &fakeSessionBidiStream{ctx: streamCtx, inputs: peerInputs, events: peerEvents}, nil
+		}}, nopCloser{}, nil
+	}
+	serverCtx, cancelServer := context.WithCancel(t.Context())
+	defer cancelServer()
+	server := &fakeSessionOperationServer{
+		ctx:    serverCtx,
+		inputs: make(chan *pb.SessionOperationInput, 8),
+		events: make(chan *pb.SessionOperationEvent, 16),
+	}
+	done := make(chan error, 1)
+	go func() { done <- proxy.StreamSessionOperation(server) }()
+
+	identity := &pb.SessionIdentity{RunUid: string(run.UID), AssignedPodUid: "pod-b-uid"}
+	server.inputs <- &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{Open: &pb.SessionOperationOpen{Identity: identity}}}
+	if input := <-peerInputs; input.GetOpen() == nil {
+		t.Fatalf("peer input = %#v, want open", input)
+	}
+	peerEvents <- &pb.SessionOperationEvent{Event: &pb.SessionOperationEvent_Opened{Opened: &pb.SessionOperationOpened{}}}
+	if event := <-server.events; event.GetOpened() == nil {
+		t.Fatalf("external event = %#v, want opened", event)
+	}
+
+	server.inputs <- &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Submit{Submit: &pb.SessionOperationRequest{
+		Identity:       identity,
+		IdempotencyKey: "forwarded",
+		Operation:      &pb.SessionOperationRequest_Command{Command: &pb.SessionCommand{Argv: []string{"true"}}},
+	}}}
+	if input := <-peerInputs; input.GetSubmit().GetIdempotencyKey() != "forwarded" {
+		t.Fatalf("peer submit = %#v", input)
+	}
+	peerEvents <- &pb.SessionOperationEvent{Sequence: 1, OperationId: "forwarded", Event: &pb.SessionOperationEvent_Accepted{Accepted: &pb.SessionOperationAccepted{OperationId: "forwarded"}}}
+	peerEvents <- &pb.SessionOperationEvent{Sequence: 2, OperationId: "forwarded", Event: &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{}}}
+	for range 2 {
+		if event := <-server.events; event.GetAccepted() == nil && event.GetCompleted() == nil {
+			t.Fatalf("external event = %#v", event)
+		}
+	}
+	cancelServer()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("forwarding StreamSessionOperation did not return")
+	}
+}
+
+func TestAttachDeletedSessionOperationReturnsNotFound(t *testing.T) {
+	store := session.NewOperationStore(session.NewMemoryJournalBackend(), session.JournalRetention{})
+	proxy := &sessionRuntimeProxy{operationStore: store}
+	run := proxySessionRun("attach-run", "bash", "pod-a", "pod-a-uid")
+	err := proxy.attachSessionOperation(t.Context(), run, "deleted", 0, func(*pb.SessionOperationEvent) error {
+		return nil
+	})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("attachSessionOperation() code = %s, want NotFound (err %v)", status.Code(err), err)
 	}
 }
 
@@ -78,7 +225,7 @@ func TestSessionRuntimeProxyPreservesFilePageFields(t *testing.T) {
 		}
 		return &pb.ListSessionFilesResponse{NextPageToken: "next-notes"}, nil
 	}}
-	proxy := newSessionRuntimeProxy(reader, reader, local, run.Namespace, "bash", "pod-a", "9093")
+	proxy := newSessionRuntimeProxy(reader, reader, local, run.Namespace, "bash", "pod-a", "9093", session.NewOperationQueue(0, 0))
 
 	response, err := proxy.ListSessionFiles(t.Context(), &pb.ListSessionFilesRequest{
 		Identity:  &pb.SessionIdentity{RunUid: string(run.UID), AssignedPodUid: "pod-a-uid"},
@@ -92,6 +239,23 @@ func TestSessionRuntimeProxyPreservesFilePageFields(t *testing.T) {
 	if response.GetNextPageToken() != "next-notes" {
 		t.Fatalf("next page token = %q, want next-notes", response.GetNextPageToken())
 	}
+}
+
+type synchronizedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *synchronizedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *synchronizedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }
 
 func decodeSessionLogLines(t *testing.T, output string) []executionLogLine {
@@ -119,7 +283,7 @@ func TestSessionRuntimeProxyRejectsOwnerFromAnotherRuntime(t *testing.T) {
 		Status: corev1.PodStatus{PodIP: "10.0.0.2"},
 	}
 	reader := newSessionProxyReader(t, run, owner)
-	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "pod-a", "9093")
+	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "pod-a", "9093", session.NewOperationQueue(0, 0))
 	proxy.dialPeer = func(context.Context, string) (pb.SessionRuntimeClient, io.Closer, error) {
 		t.Fatal("dialPeer must not be called for a different Runtime")
 		return nil, nil, nil
@@ -136,7 +300,7 @@ func TestSessionRuntimeProxyRejectsOwnerFromAnotherRuntime(t *testing.T) {
 func TestSessionRuntimeProxyRejectsStaleAssignment(t *testing.T) {
 	run := proxySessionRun("session-run", "bash", "pod-a", "pod-a-uid")
 	reader := newSessionProxyReader(t, run)
-	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "pod-a", "9093")
+	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "pod-a", "9093", session.NewOperationQueue(0, 0))
 
 	_, err := proxy.GetSessionStatus(t.Context(), &pb.GetSessionStatusRequest{
 		Identity: &pb.SessionIdentity{RunUid: string(run.UID), AssignedPodUid: "old-pod-uid"},
@@ -180,7 +344,7 @@ func newSessionProxyReader(t *testing.T, objects ...runtime.Object) client.Clien
 }
 
 type sessionRuntimeClient struct {
-	stream func(context.Context, *pb.SessionOperationRequest) (grpc.ServerStreamingClient[pb.SessionOperationEvent], error)
+	stream func(context.Context) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error)
 	list   func(context.Context, *pb.ListSessionFilesRequest) (*pb.ListSessionFilesResponse, error)
 }
 
@@ -192,13 +356,9 @@ func (c *sessionRuntimeClient) GetSessionStatus(context.Context, *pb.GetSessionS
 	return nil, status.Error(codes.Unimplemented, "GetSessionStatus")
 }
 
-func (c *sessionRuntimeClient) RenewSessionLease(context.Context, *pb.RenewSessionLeaseRequest, ...grpc.CallOption) (*pb.SessionStatus, error) {
-	return nil, status.Error(codes.Unimplemented, "RenewSessionLease")
-}
-
-func (c *sessionRuntimeClient) StreamSessionOperation(ctx context.Context, request *pb.SessionOperationRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.SessionOperationEvent], error) {
+func (c *sessionRuntimeClient) StreamSessionOperation(ctx context.Context, _ ...grpc.CallOption) (grpc.BidiStreamingClient[pb.SessionOperationInput, pb.SessionOperationEvent], error) {
 	if c.stream != nil {
-		return c.stream(ctx, request)
+		return c.stream(ctx)
 	}
 	return nil, status.Error(codes.Unimplemented, "StreamSessionOperation")
 }
@@ -218,35 +378,59 @@ func (c *sessionRuntimeClient) CloseSession(context.Context, *pb.CloseSessionReq
 	return nil, status.Error(codes.Unimplemented, "CloseSession")
 }
 
-type fakeSessionOperationClientStream struct {
-	events []*pb.SessionOperationEvent
-	index  int
+type fakeSessionBidiStream struct {
+	ctx    context.Context
+	inputs chan *pb.SessionOperationInput
+	events chan *pb.SessionOperationEvent
 }
 
-func (s *fakeSessionOperationClientStream) Recv() (*pb.SessionOperationEvent, error) {
-	if s.index >= len(s.events) {
+func (s *fakeSessionBidiStream) Send(input *pb.SessionOperationInput) error {
+	select {
+	case s.inputs <- input:
+		return nil
+	case <-s.ctx.Done():
+		return io.EOF
+	}
+}
+
+func (s *fakeSessionBidiStream) Recv() (*pb.SessionOperationEvent, error) {
+	select {
+	case event := <-s.events:
+		return event, nil
+	case <-s.ctx.Done():
 		return nil, io.EOF
 	}
-	event := s.events[s.index]
-	s.index++
-	return event, nil
 }
 
-func (*fakeSessionOperationClientStream) Header() (metadata.MD, error) { return nil, nil }
-func (*fakeSessionOperationClientStream) Trailer() metadata.MD         { return nil }
-func (*fakeSessionOperationClientStream) CloseSend() error             { return nil }
-func (*fakeSessionOperationClientStream) Context() context.Context     { return context.Background() }
-func (*fakeSessionOperationClientStream) SendMsg(any) error            { return nil }
-func (*fakeSessionOperationClientStream) RecvMsg(any) error            { return io.EOF }
+func (*fakeSessionBidiStream) Header() (metadata.MD, error) { return nil, nil }
+func (*fakeSessionBidiStream) Trailer() metadata.MD         { return nil }
+func (*fakeSessionBidiStream) CloseSend() error             { return nil }
+func (s *fakeSessionBidiStream) Context() context.Context   { return s.ctx }
+func (*fakeSessionBidiStream) SendMsg(any) error            { return nil }
+func (*fakeSessionBidiStream) RecvMsg(any) error            { return io.EOF }
 
 type fakeSessionOperationServer struct {
 	ctx    context.Context
-	events []*pb.SessionOperationEvent
+	inputs chan *pb.SessionOperationInput
+	events chan *pb.SessionOperationEvent
 }
 
 func (s *fakeSessionOperationServer) Send(event *pb.SessionOperationEvent) error {
-	s.events = append(s.events, event)
-	return nil
+	select {
+	case s.events <- event:
+		return nil
+	case <-s.ctx.Done():
+		return io.EOF
+	}
+}
+
+func (s *fakeSessionOperationServer) Recv() (*pb.SessionOperationInput, error) {
+	select {
+	case input := <-s.inputs:
+		return input, nil
+	case <-s.ctx.Done():
+		return nil, io.EOF
+	}
 }
 
 func (s *fakeSessionOperationServer) SetHeader(metadata.MD) error  { return nil }

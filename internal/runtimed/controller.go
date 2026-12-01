@@ -36,6 +36,7 @@ import (
 	runretry "github.com/kruntimes/kruntimes/internal/retry"
 	"github.com/kruntimes/kruntimes/internal/runstatus"
 	rlegpkg "github.com/kruntimes/kruntimes/internal/runtimed/rleg"
+	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 	"github.com/kruntimes/kruntimes/internal/runtimepod"
 	"github.com/kruntimes/kruntimes/internal/toolcache"
 )
@@ -131,12 +132,13 @@ type Controller struct {
 	toolCacheRoot string
 	toolCacheErr  error
 
-	runtimeCli        pb.RuntimeClient
-	sessionCli        pb.SessionRuntimeClient
-	functionCli       pb.FunctionRuntimeClient
-	SessionOperations *SessionOperationQueue
-	rleg              rlegpkg.RunLifecycleEventGenerator
-	Recorder          record.EventRecorder
+	runtimeCli  pb.RuntimeClient
+	sessionCli  pb.SessionRuntimeClient
+	functionCli pb.FunctionRuntimeClient
+	// SessionOperationQueue must be the same instance passed to sessionRuntimeProxy.
+	SessionOperationQueue *session.OperationQueue
+	rleg                  rlegpkg.RunLifecycleEventGenerator
+	Recorder              record.EventRecorder
 }
 
 // SetupWithManager registers the controller with controller-runtime.
@@ -668,10 +670,10 @@ func (c *Controller) reconcileReadySession(ctx context.Context, run *v1alpha1.Ru
 }
 
 func (c *Controller) sessionLeaseDeadline(run *v1alpha1.Run) (time.Time, bool) {
-	if c.SessionOperations == nil || run == nil || run.Spec.Mode.Session == nil || run.Spec.Mode.Session.LeaseTimeoutSeconds == nil {
+	if run == nil || run.Spec.Mode.Session == nil || run.Spec.Mode.Session.LeaseTimeoutSeconds == nil {
 		return time.Time{}, false
 	}
-	return c.SessionOperations.LeaseDeadline(string(run.UID), time.Duration(*run.Spec.Mode.Session.LeaseTimeoutSeconds)*time.Second)
+	return c.SessionOperationQueue.LeaseDeadline(string(run.UID), time.Duration(*run.Spec.Mode.Session.LeaseTimeoutSeconds)*time.Second)
 }
 
 func (c *Controller) reconcileRunningRecovered(ctx context.Context, run *v1alpha1.Run) (ctrl.Result, error) {

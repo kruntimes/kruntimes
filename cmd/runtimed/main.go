@@ -31,6 +31,7 @@ import (
 	artifacts3 "github.com/kruntimes/kruntimes/internal/artifact/s3"
 	"github.com/kruntimes/kruntimes/internal/healthcheck"
 	"github.com/kruntimes/kruntimes/internal/runtimed"
+	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 	"github.com/kruntimes/kruntimes/internal/toolcache"
 )
 
@@ -53,28 +54,31 @@ func main() {
 		return
 	}
 	var (
-		metricsAddr         string
-		probeAddr           string
-		runtimeEndpoint     string
-		statusAddr          string
-		workers             int
-		runtimeName         string
-		artifactStoreDriver string
-		artifactStoreRoot   string
-		artifactVolumeClaim string
-		artifactS3Bucket    string
-		artifactS3Prefix    string
-		artifactS3Region    string
-		artifactS3Endpoint  string
-		artifactS3PathStyle bool
-		artifactS3Secret    string
-		artifactS3PartSize  int64
-		artifactS3Workers   int
-		maxArtifactBytes    int64
-		maxArtifactsBytes   int64
-		sessionMaxQueueSize int
-		sessionMaxTimeout   time.Duration
-		sessionCloseTimeout time.Duration
+		metricsAddr                     string
+		probeAddr                       string
+		runtimeEndpoint                 string
+		statusAddr                      string
+		workers                         int
+		runtimeName                     string
+		artifactStoreDriver             string
+		artifactStoreRoot               string
+		artifactVolumeClaim             string
+		artifactS3Bucket                string
+		artifactS3Prefix                string
+		artifactS3Region                string
+		artifactS3Endpoint              string
+		artifactS3PathStyle             bool
+		artifactS3Secret                string
+		artifactS3PartSize              int64
+		artifactS3Workers               int
+		maxArtifactBytes                int64
+		maxArtifactsBytes               int64
+		sessionMaxQueueSize             int
+		sessionMaxTimeout               time.Duration
+		sessionCloseTimeout             time.Duration
+		sessionJournalTerminalTTL       time.Duration
+		sessionJournalMaxTerminalPerRun int
+		sessionJournalGCInterval        time.Duration
 	)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":9090", "Metrics endpoint address.")
@@ -99,6 +103,9 @@ func main() {
 	flag.IntVar(&sessionMaxQueueSize, "session-max-queue-size", 0, "Maximum queued mutations per Session Run. Non-positive uses the default.")
 	flag.DurationVar(&sessionMaxTimeout, "session-max-operation-timeout", 0, "Maximum duration of one Session operation. Non-positive uses the default.")
 	flag.DurationVar(&sessionCloseTimeout, "session-close-timeout", 0, "Maximum time to wait for a Session Runtime to close. Non-positive uses the default.")
+	flag.DurationVar(&sessionJournalTerminalTTL, "session-journal-terminal-ttl", 0, "Delete terminal Session operation journals after this duration. Zero disables TTL pruning.")
+	flag.IntVar(&sessionJournalMaxTerminalPerRun, "session-journal-max-terminal-per-run", 0, "Keep at most this many terminal Session operation journals per Run. Zero disables count pruning.")
+	flag.DurationVar(&sessionJournalGCInterval, "session-journal-gc-interval", 0, "Interval for terminal Session operation journal pruning. Zero uses one minute when a limit is set.")
 	klog.InitFlags(nil)
 	flag.Parse()
 
@@ -226,25 +233,25 @@ func main() {
 		os.Exit(1)
 	}
 
-	sessionOperations := runtimed.NewSessionOperationQueue(sessionMaxQueueSize, sessionMaxTimeout)
+	sessionOperationQueue := session.NewOperationQueue(sessionMaxQueueSize, sessionMaxTimeout)
 
 	runtimedCtrl := &runtimed.Controller{
-		Client:              mgr.GetClient(),
-		PodReader:           mgr.GetAPIReader(),
-		RunReader:           mgr.GetAPIReader(),
-		Log:                 ctrl.Log.WithName("controllers").WithName("Runtimed"),
-		PodName:             podName,
-		RuntimeName:         runtimeName,
-		RuntimeNamespace:    runtimeNamespace,
-		RuntimeEndpoint:     runtimeEndpoint,
-		Workers:             workers,
-		ArtifactStore:       artifactStore,
-		ArtifactStoreSpec:   artifactStoreSpec,
-		MaxArtifactBytes:    maxArtifactBytes,
-		MaxArtifactsBytes:   maxArtifactsBytes,
-		SessionOperations:   sessionOperations,
-		SessionCloseTimeout: sessionCloseTimeout,
-		Recorder:            mgr.GetEventRecorderFor("runtimed"),
+		Client:                mgr.GetClient(),
+		PodReader:             mgr.GetAPIReader(),
+		RunReader:             mgr.GetAPIReader(),
+		Log:                   ctrl.Log.WithName("controllers").WithName("Runtimed"),
+		PodName:               podName,
+		RuntimeName:           runtimeName,
+		RuntimeNamespace:      runtimeNamespace,
+		RuntimeEndpoint:       runtimeEndpoint,
+		Workers:               workers,
+		ArtifactStore:         artifactStore,
+		ArtifactStoreSpec:     artifactStoreSpec,
+		MaxArtifactBytes:      maxArtifactBytes,
+		MaxArtifactsBytes:     maxArtifactsBytes,
+		SessionOperationQueue: sessionOperationQueue,
+		SessionCloseTimeout:   sessionCloseTimeout,
+		Recorder:              mgr.GetEventRecorderFor("runtimed"),
 	}
 
 	// Bind the gRPC proxy before the manager can claim a Run. A Session/Function
@@ -261,7 +268,12 @@ func main() {
 			mgr.GetAPIReader(),
 			mgr.GetCache(),
 			artifactStore,
-			sessionOperations,
+			sessionOperationQueue,
+			session.JournalRetention{
+				TerminalTTL:       sessionJournalTerminalTTL,
+				MaxTerminalPerRun: sessionJournalMaxTerminalPerRun,
+				GCInterval:        sessionJournalGCInterval,
+			},
 			runtimedCtrl,
 			runtimeNamespace,
 			runtimeName,

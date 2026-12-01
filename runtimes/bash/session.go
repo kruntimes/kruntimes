@@ -76,17 +76,6 @@ func (s *Server) GetSessionStatus(_ context.Context, req *pb.GetSessionStatusReq
 	return entry.status(), nil
 }
 
-// RenewSessionLease records a Run extension API connection heartbeat. The timestamp
-// survives a runtimed restart through GetSessionStatus recovery.
-func (s *Server) RenewSessionLease(_ context.Context, req *pb.RenewSessionLeaseRequest) (*pb.SessionStatus, error) {
-	entry, err := s.matchSession(req.GetIdentity())
-	if err != nil {
-		return nil, err
-	}
-	entry.touchLease()
-	return entry.status(), nil
-}
-
 // applySessionOperation executes a non-streaming workspace mutation. runtimed
 // owns admission and the Run extension API exposes these mutations only through
 // the persistent Session WebSocket.
@@ -124,35 +113,264 @@ func (s *Server) applySessionOperation(ctx context.Context, req *pb.SessionOpera
 	return &pb.SessionOperationResult{}, nil
 }
 
-// StreamSessionOperation emits command output as the process writes it. The
-// owner runtimed wraps these Runtime-local events with accepted, sequence, and
-// failure events before exposing them to a Console caller.
-func (s *Server) StreamSessionOperation(req *pb.SessionOperationRequest, server pb.SessionRuntime_StreamSessionOperationServer) error {
-	entry, err := s.matchSession(req.GetIdentity())
+// sessionStream is one duplex operation channel for one Session assignment.
+// runtimed serializes operations across streams; this type only enforces the
+// per-stream lifecycle and forwards ordered events.
+type sessionStream struct {
+	server *Server
+	entry  *sessionEntry
+	stream pb.SessionRuntime_StreamSessionOperationServer
+	cancel context.CancelFunc
+	closed chan struct{}
+	once   sync.Once
+
+	sendMu sync.Mutex
+	mu     sync.Mutex
+	active *sessionStreamOperation
+}
+
+type sessionStreamOperation struct {
+	id     string
+	cancel context.CancelFunc
+}
+
+// StreamSessionOperation serves a persistent duplex channel for one Session.
+// The first input frame opens the stream; later frames submit operations,
+// cancel the active operation, or renew the lease.
+func (s *Server) StreamSessionOperation(stream pb.SessionRuntime_StreamSessionOperationServer) error {
+	first, err := stream.Recv()
 	if err != nil {
 		return err
 	}
-	if command := req.GetCommand(); command != nil {
-		result, err := s.executeSessionCommandStreaming(server.Context(), entry, command, func(stream pb.SessionOperationOutputStream, data []byte) error {
-			return server.Send(&pb.SessionOperationEvent{Event: &pb.SessionOperationEvent_Output{Output: &pb.SessionOperationOutput{Stream: stream, Data: data}}})
-		})
-		if err != nil {
+	open := first.GetOpen()
+	if open == nil || open.GetIdentity() == nil {
+		return status.Error(codes.InvalidArgument, "session operation stream must start with open")
+	}
+	entry, err := s.matchSession(open.GetIdentity())
+	if err != nil {
+		return err
+	}
+	entry.touchLease()
+	ctx, cancel := context.WithCancel(stream.Context())
+	value := &sessionStream{
+		server: s,
+		entry:  entry,
+		stream: stream,
+		cancel: cancel,
+		closed: make(chan struct{}),
+	}
+	s.registerSessionStream(open.GetIdentity().GetRunUid(), value)
+	defer func() {
+		s.unregisterSessionStream(open.GetIdentity().GetRunUid(), value)
+		value.close()
+	}()
+
+	if err := value.send(&pb.SessionOperationEvent{
+		Event: &pb.SessionOperationEvent_Opened{Opened: &pb.SessionOperationOpened{
+			LastLeaseHeartbeatUnixNano: entry.status().GetLastLeaseHeartbeatUnixNano(),
+		}},
+	}); err != nil {
+		return err
+	}
+
+	inputs := make(chan *pb.SessionOperationInput)
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			input, err := stream.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			select {
+			case inputs <- input:
+			case <-value.closed:
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-value.closed:
+			return nil
+		case input := <-inputs:
+			switch {
+			case input.GetOpen() != nil:
+				return status.Error(codes.InvalidArgument, "session operation stream is already open")
+			case input.GetSubmit() != nil:
+				if err := value.submit(ctx, input.GetSubmit()); err != nil {
+					return err
+				}
+			case input.GetCancel() != nil:
+				value.cancelOperation(input.GetCancel().GetOperationId())
+			case input.GetHeartbeat() != nil:
+				entry.touchLease()
+			default:
+				return status.Error(codes.InvalidArgument, "session operation input is required")
+			}
+		case err := <-recvErr:
+			if err == io.EOF {
+				return nil
+			}
 			return err
 		}
-		// Output is already represented by durable output events. Keep the
-		// terminal result small enough for the operation journal; callers retain
-		// exit status and rebuild any displayed output from those events.
+	}
+}
+
+func (ss *sessionStream) submit(ctx context.Context, request *pb.SessionOperationRequest) error {
+	operationID := request.GetIdempotencyKey()
+	if operationID == "" {
+		return status.Error(codes.InvalidArgument, "session operation idempotency key is required")
+	}
+	if request.GetOperation() == nil {
+		return status.Error(codes.InvalidArgument, "session operation payload is required")
+	}
+	ss.mu.Lock()
+	if ss.active != nil {
+		ss.mu.Unlock()
+		return status.Error(codes.FailedPrecondition, "session operation is already active")
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	operation := &sessionStreamOperation{id: operationID, cancel: cancel}
+	ss.active = operation
+	ss.mu.Unlock()
+	go func() {
+		defer func() {
+			ss.mu.Lock()
+			if ss.active == operation {
+				ss.active = nil
+			}
+			ss.mu.Unlock()
+			cancel()
+		}()
+		ss.execute(operationCtx, request, operationID)
+	}()
+	return nil
+}
+
+func (ss *sessionStream) execute(ctx context.Context, request *pb.SessionOperationRequest, operationID string) {
+	emit := func(stream pb.SessionOperationOutputStream, data []byte) error {
+		return ss.send(&pb.SessionOperationEvent{
+			OperationId: operationID,
+			Event:       &pb.SessionOperationEvent_Output{Output: &pb.SessionOperationOutput{Stream: stream, Data: data}},
+		})
+	}
+	if command := request.GetCommand(); command != nil {
+		result, err := ss.server.executeSessionCommandStreaming(ctx, ss.entry, command, emit)
+		if err != nil {
+			ss.finish(operationID)
+			_ = ss.send(sessionOperationFailureEvent(operationID, err))
+			return
+		}
 		terminal := proto.Clone(result).(*pb.SessionCommandResult)
 		terminal.Stdout = nil
 		terminal.Stderr = nil
-		return server.Send(&pb.SessionOperationEvent{Event: &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{Command: terminal}}})
+		ss.finish(operationID)
+		_ = ss.send(&pb.SessionOperationEvent{
+			OperationId: operationID,
+			Event:       &pb.SessionOperationEvent_Completed{Completed: &pb.SessionOperationResult{Command: terminal}},
+		})
+		return
 	}
-
-	response, err := s.applySessionOperation(server.Context(), req)
+	response, err := ss.server.applySessionOperation(ctx, request)
 	if err != nil {
-		return err
+		ss.finish(operationID)
+		_ = ss.send(sessionOperationFailureEvent(operationID, err))
+		return
 	}
-	return server.Send(&pb.SessionOperationEvent{Event: &pb.SessionOperationEvent_Completed{Completed: response}})
+	ss.finish(operationID)
+	_ = ss.send(&pb.SessionOperationEvent{
+		OperationId: operationID,
+		Event:       &pb.SessionOperationEvent_Completed{Completed: response},
+	})
+}
+
+// finish clears the active operation before the terminal event is sent so a
+// following submit cannot race the executor's deferred cleanup.
+func (ss *sessionStream) finish(operationID string) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.active != nil && ss.active.id == operationID {
+		ss.active = nil
+	}
+}
+
+func (ss *sessionStream) send(event *pb.SessionOperationEvent) error {
+	ss.sendMu.Lock()
+	defer ss.sendMu.Unlock()
+	return ss.stream.Send(event)
+}
+
+func (ss *sessionStream) cancelOperation(operationID string) {
+	ss.mu.Lock()
+	operation := ss.active
+	ss.mu.Unlock()
+	if operation == nil {
+		return
+	}
+	if operationID == "" || operation.id == operationID {
+		operation.cancel()
+	}
+}
+
+func (ss *sessionStream) close() {
+	ss.once.Do(func() {
+		close(ss.closed)
+		if ss.cancel != nil {
+			ss.cancel()
+		}
+		ss.mu.Lock()
+		if ss.active != nil {
+			ss.active.cancel()
+		}
+		ss.mu.Unlock()
+	})
+}
+
+func (s *Server) registerSessionStream(runUID string, stream *sessionStream) {
+	s.sessionStreamsMu.Lock()
+	defer s.sessionStreamsMu.Unlock()
+	if s.sessionStreams[runUID] == nil {
+		s.sessionStreams[runUID] = make(map[*sessionStream]struct{})
+	}
+	s.sessionStreams[runUID][stream] = struct{}{}
+}
+
+func (s *Server) unregisterSessionStream(runUID string, stream *sessionStream) {
+	s.sessionStreamsMu.Lock()
+	defer s.sessionStreamsMu.Unlock()
+	streams := s.sessionStreams[runUID]
+	if streams == nil {
+		return
+	}
+	delete(streams, stream)
+	if len(streams) == 0 {
+		delete(s.sessionStreams, runUID)
+	}
+}
+
+func (s *Server) closeSessionStreams(runUID string) {
+	s.sessionStreamsMu.Lock()
+	streams := make([]*sessionStream, 0, len(s.sessionStreams[runUID]))
+	for stream := range s.sessionStreams[runUID] {
+		streams = append(streams, stream)
+	}
+	s.sessionStreamsMu.Unlock()
+	for _, stream := range streams {
+		stream.close()
+	}
+}
+
+func sessionOperationFailureEvent(operationID string, err error) *pb.SessionOperationEvent {
+	code := status.Code(err)
+	return &pb.SessionOperationEvent{
+		OperationId: operationID,
+		Event: &pb.SessionOperationEvent_Failed{Failed: &pb.SessionOperationFailure{
+			Code:    int32(code),
+			Message: status.Convert(err).Message(),
+		}},
+	}
 }
 
 func (s *Server) executeSessionCommand(ctx context.Context, entry *sessionEntry, commandRequest *pb.SessionCommand) (*pb.SessionCommandResult, error) {
@@ -521,11 +739,13 @@ func (s *Server) CloseSession(_ context.Context, req *pb.CloseSessionRequest) (*
 	defer s.operationMu.Unlock()
 	entry := s.session(identity.RunUid)
 	if entry == nil {
+		s.closeSessionStreams(identity.RunUid)
 		return &pb.CloseSessionResponse{Identity: cloneSessionIdentity(identity)}, nil
 	}
 	if !entry.matches(identity) {
 		return nil, status.Error(codes.FailedPrecondition, "session assignment is stale")
 	}
+	s.closeSessionStreams(identity.RunUid)
 	entry.close()
 	s.mu.Lock()
 	if s.sessions[identity.RunUid] == entry {

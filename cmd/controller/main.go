@@ -54,6 +54,9 @@ func main() {
 		sessionMaxQueueSize                      int
 		sessionMaxOperationTimeout               time.Duration
 		sessionCloseTimeout                      time.Duration
+		sessionJournalTerminalTTL                time.Duration
+		sessionJournalMaxTerminalPerRun          int
+		sessionJournalGCInterval                 time.Duration
 	)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8082", "The address the metric endpoint binds to.")
@@ -74,6 +77,9 @@ func main() {
 	flag.IntVar(&sessionMaxQueueSize, "session-max-queue-size", 0, "Maximum queued mutations per Session Run. A non-positive value uses runtimed defaults.")
 	flag.DurationVar(&sessionMaxOperationTimeout, "session-max-operation-timeout", 0, "Maximum duration of one Session operation. A non-positive value uses runtimed defaults.")
 	flag.DurationVar(&sessionCloseTimeout, "session-close-timeout", 0, "Maximum time runtimed waits for a Session Runtime to close. A non-positive value uses runtimed defaults.")
+	flag.DurationVar(&sessionJournalTerminalTTL, "session-journal-terminal-ttl", 0, "Delete terminal Session operation journals after this duration. A non-positive value disables TTL pruning.")
+	flag.IntVar(&sessionJournalMaxTerminalPerRun, "session-journal-max-terminal-per-run", 0, "Keep at most this many terminal Session operation journals per Run. A non-positive value disables count pruning.")
+	flag.DurationVar(&sessionJournalGCInterval, "session-journal-gc-interval", 0, "Interval for terminal Session operation journal pruning. A non-positive value uses runtimed defaults.")
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
@@ -129,16 +135,19 @@ func main() {
 	)
 
 	reconciler := &controller.RuntimeReconciler{
-		Client:                        mgr.GetClient(),
-		Log:                           ctrl.Log.WithName("controllers").WithName("Runtime"),
-		Scheme:                        mgr.GetScheme(),
-		DefaultDaemonImage:            defaultDaemonImage,
-		RuntimedServiceAccountName:    runtimedServiceAccountName,
-		RunExtensionAPINamespace:      runExtensionAPINamespace,
-		RunExtensionAPISelectorLabels: parseLabels(runExtensionAPISelectorLabels),
-		SessionMaxQueueSize:           sessionMaxQueueSize,
-		SessionMaxOperationTimeout:    sessionMaxOperationTimeout,
-		SessionCloseTimeout:           sessionCloseTimeout,
+		Client:                          mgr.GetClient(),
+		Log:                             ctrl.Log.WithName("controllers").WithName("Runtime"),
+		Scheme:                          mgr.GetScheme(),
+		DefaultDaemonImage:              defaultDaemonImage,
+		RuntimedServiceAccountName:      runtimedServiceAccountName,
+		RunExtensionAPINamespace:        runExtensionAPINamespace,
+		RunExtensionAPISelectorLabels:   parseLabels(runExtensionAPISelectorLabels),
+		SessionMaxQueueSize:             sessionMaxQueueSize,
+		SessionMaxOperationTimeout:      sessionMaxOperationTimeout,
+		SessionCloseTimeout:             sessionCloseTimeout,
+		SessionJournalTerminalTTL:       sessionJournalTerminalTTL,
+		SessionJournalMaxTerminalPerRun: sessionJournalMaxTerminalPerRun,
+		SessionJournalGCInterval:        sessionJournalGCInterval,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Runtime")

@@ -42,9 +42,9 @@ func waitForSessionClose(connection *websocket.Conn) {
 	}
 }
 
-func readExecSend(t *testing.T, connection *websocket.Conn) sessionSendFrame {
+func readExecSend(t *testing.T, connection *websocket.Conn) SessionConnectionFrame {
 	t.Helper()
-	var send sessionSendFrame
+	var send SessionConnectionFrame
 	if err := connection.ReadJSON(&send); err != nil {
 		t.Errorf("read Session send frame: %v", err)
 	}
@@ -61,7 +61,7 @@ func writeExecFrame(t *testing.T, connection *websocket.Conn, frame map[string]a
 func TestExecStreamsEventsAndReturnsCommandResult(t *testing.T) {
 	executor := newExecTestExecutor(t, func(connection *websocket.Conn) {
 		send := readExecSend(t, connection)
-		if send.Type != "send" || send.Operation.Command == nil || len(send.Operation.Command.Argv) != 2 {
+		if send.Type != SessionFrameTypeSend || send.Operation == nil || send.Operation.Command == nil || len(send.Operation.Command.Argv) != 2 {
 			t.Errorf("send frame = %#v", send)
 		}
 		writeExecFrame(t, connection, map[string]any{"type": "accepted", "accepted": map[string]string{"operationID": "op-1"}})
@@ -246,7 +246,7 @@ func TestExecReusesConnectionAfterTerminalEvent(t *testing.T) {
 	executor := newExecTestExecutor(t, func(connection *websocket.Conn) {
 		for index := 1; index <= 2; index++ {
 			send := readExecSend(t, connection)
-			if send.Operation.Command == nil {
+			if send.Operation == nil || send.Operation.Command == nil {
 				t.Errorf("send %d operation = %#v", index, send.Operation)
 			}
 			writeExecFrame(t, connection, map[string]any{"type": "accepted", "accepted": map[string]string{"operationID": "op-" + string(rune('0'+index))}})

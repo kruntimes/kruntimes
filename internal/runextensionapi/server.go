@@ -38,17 +38,17 @@ const (
 	defaultTimeout            = 30 * time.Second
 	maxTimeout                = 5 * time.Minute
 	maxSnapshotBytes    int64 = 1 << 20
-	apiGroupPath              = "/apis/" + Group
+	apiGroupPath              = runextensionapi.APIGroupPath + Group
 	apiVersionPath            = apiGroupPath + "/" + Version
-	runLogPath                = apiVersionPath + "/namespaces/{namespace}/runs/{name}/log"
-	sessionGroupPath          = "/apis/" + SessionGroup
-	sessionVersionPath        = sessionGroupPath + "/" + Version
-	sessionPath               = sessionVersionPath + "/namespaces/{namespace}/runs/{name}/session"
-	sessionFilesPath          = sessionPath + "/files"
-	sessionFilePath           = sessionPath + "/files/{path...}"
-	functionGroupPath         = "/apis/" + FunctionGroup
-	functionVersionPath       = functionGroupPath + "/" + Version
-	functionPath              = functionVersionPath + "/namespaces/{namespace}/runs/{name}/function"
+	runLogPath                = runextensionapi.RunLogPath
+	sessionGroupPath          = runextensionapi.SessionGroupPath
+	sessionVersionPath        = runextensionapi.SessionVersionPath
+	sessionPath               = runextensionapi.SessionPath
+	sessionFilesPath          = runextensionapi.SessionFilesPath
+	sessionFilePath           = runextensionapi.SessionFilePath
+	functionGroupPath         = runextensionapi.FunctionGroupPath
+	functionVersionPath       = runextensionapi.FunctionVersionPath
+	functionPath              = runextensionapi.FunctionPath
 )
 
 // Server is an aggregated API backend. Kubernetes authenticates callers and
