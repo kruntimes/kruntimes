@@ -398,7 +398,7 @@ The former gateway server mapped the following HTTP API operations to
 | HTTP API | `SessionRuntime` method | Behavior |
 | --- | --- |
 | `GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}` | `GetSessionStatus` | return readiness and bounded session metadata |
-| `GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}/operations:ws` | `RenewSessionLease`, `StreamSessionOperation` | persistent Session connection; authenticated open and private `heartbeat` frames renew the lease, while clients send `send`/`cancel` frames and receive ordered event frames |
+| `GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}/operations:ws` | `StreamSessionOperation` | persistent Session connection; authenticated open and private `heartbeat` frames renew the lease, while clients send `send`/`cancel` frames and receive ordered event frames |
 
 Session workspace file access uses `ReadSessionFile` and `ListSessionFiles`
 through the aggregated Session API instead of the gateway:
@@ -528,9 +528,8 @@ The `SessionRuntime` method set is:
 service SessionRuntime {
   rpc RegisterSession(RegisterSessionRequest) returns (SessionStatus);
   rpc GetSessionStatus(GetSessionStatusRequest) returns (SessionStatus);
-  rpc RenewSessionLease(RenewSessionLeaseRequest) returns (SessionStatus);
-	 rpc StreamSessionOperation(SessionOperationRequest)
-	     returns (stream SessionOperationEvent);
+  rpc StreamSessionOperation(stream SessionOperationInput)
+      returns (stream SessionOperationEvent);
   rpc ReadSessionFile(ReadSessionFileRequest) returns (ReadSessionFileResponse);
   rpc ListSessionFiles(ListSessionFilesRequest) returns (ListSessionFilesResponse);
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
@@ -553,15 +552,18 @@ non-sensitive context: Runtime implementations may consume annotation keys in
 their own domain and must ignore unknown keys. Secrets belong in Runtime Pod
 mounts or environment variables and must never be put in Run annotations or
 Session metadata.
-`StreamSessionOperation` contains exactly one `oneof` payload: a command,
-file write, directory creation, delete, or rename. Its request context carries
-the command timeout; cancellation terminates the matching process group. Read
-and list RPCs are synchronous, bounded, and do not enter the mutation queue.
-The local Runtime Server does not route requests or allocate operation state.
-`RenewSessionLease` is idempotent and updates only the separately stored lease
-heartbeat timestamp. There is no Session idle-expiry setting: an allocated
-Session ends only through explicit termination, its Run timeout, or an enabled
-lease expiry.
+`StreamSessionOperation` opens a persistent duplex channel. The first frame is
+`open` with the assignment identity; later frames submit exactly one `oneof`
+operation payload, cancel the active operation, or renew the lease. The owner
+runtimed serializes operations and assigns per-operation sequences; cancellation
+terminates only the matching process group and leaves the stream open. Read and
+list RPCs are synchronous, bounded, and do not enter the mutation queue. The
+local Runtime Server does not route requests or allocate operation state.
+`open` and `heartbeat` input frames update the separately stored lease
+heartbeat timestamp. `SessionStatus.last_lease_heartbeat_unix_nano` remains for
+recovery after a runtimed restart. There is no Session idle-expiry setting: an
+allocated Session ends only through explicit termination, its Run timeout, or an
+enabled lease expiry.
 `CloseSession` is idempotent and removes local state after owner runtimed has
 rejected new gateway operations.
 

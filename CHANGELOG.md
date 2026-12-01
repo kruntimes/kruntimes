@@ -10,10 +10,23 @@ but each release note must call them out explicitly.
 
 ### Changed
 
-- Session operations now use one persistent bidirectional WebSocket connection
-  backed by the streaming `StreamSessionOperation` Runtime RPC. Removed the
-  unary `ExecuteSessionOperation` RPC and the `operations:execute`,
-  `operations:stream`, and operation-resume HTTP endpoints.
+- Session operations now use one persistent duplex `StreamSessionOperation`
+  Runtime RPC per Session connection. The WebSocket `send`, `cancel`, and
+  `heartbeat` frames map to `open`/`submit`/`cancel`/`heartbeat` input frames,
+  the owner runtimed reuses one Runtime Server stream per Session, and
+  cancellation applies to one operation without closing the stream. Custom
+  Runtime Servers must implement the new duplex contract. Removed the unary
+  `ExecuteSessionOperation` RPC and the `operations:execute`, `operations:stream`,
+  and operation-resume HTTP endpoints.
+- Renamed the Session operation cursor from `resume_after_sequence` to
+  `after_sequence`. Attaching to an existing operation replays its retained
+  journal and then follows live events; it never re-executes the operation.
+- Shared the Session connection frame/event contract and aggregated API path
+  patterns in `api/runextensionapi`. The SDK's `OperationEvent` accepted and
+  completed payloads are now named types; the wire JSON is unchanged.
+- Removed the unused unary `RenewSessionLease` RPC. Session leases are renewed
+  by `heartbeat` input frames on `StreamSessionOperation`;
+  `SessionStatus.last_lease_heartbeat_unix_nano` remains for recovery.
 - Replaced Session `idleTimeoutSeconds` with opt-in `leaseTimeoutSeconds`.
   Leases are renewed by explicit connection heartbeats; existing manifests
   using idle timeout must be migrated.
@@ -24,6 +37,10 @@ but each release note must call them out explicitly.
 
 ### Added
 
+- Added terminal Session operation journal retention controls
+  (`--session-journal-terminal-ttl`, `--session-journal-max-terminal-per-run`,
+  and `--session-journal-gc-interval`, exposed under `runtimed.session`).
+  Non-terminal journals are never pruned; zero values disable the limits.
 - Added the `RuntimeAccepted` Run condition for one-shot Runtime dispatch.
 - Added one-shot sandbox SDK command and file helpers (`RunCommand`,
   `WriteFile`, `CreateDirectory`, `DeleteFile`, `RenameFile`, and their Python

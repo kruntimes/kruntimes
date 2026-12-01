@@ -29,9 +29,9 @@ progress reporting, or interactive agent turns.
 - Durable operation replay after a client disconnect. A live operation may
   continue after its connection closes, subject to its ordinary timeout and the
   Session lease, but the disconnected client has no retained event cursor.
-- Runtime-defined bidirectional user input or approval. The WebSocket transport
-  supports client cancellation, but further messages require a separate Runtime
-  protocol extension and operation admission design.
+- Runtime-defined interactive input or approval. The duplex stream carries
+  `open`, `submit`, `cancel`, and `heartbeat` frames, but arbitrary
+  Runtime-specific user input remains a separate protocol extension.
 - Persisting high-frequency events in `Run.status`, Kubernetes Events, or
   container logs. Runtimed structured logs remain the audit path.
 
@@ -42,29 +42,69 @@ than claiming to solve recovery semantics prematurely.
 
 ## API
 
-The Runtime gRPC contract adds a server-streaming method:
+The Runtime gRPC contract exposes one persistent duplex stream per Session
+connection:
 
 ```proto
-rpc StreamSessionOperation(SessionOperationRequest)
+rpc StreamSessionOperation(stream SessionOperationInput)
     returns (stream SessionOperationEvent);
 ```
 
-`SessionOperationEvent` has a strictly increasing per-operation sequence number
-and a `oneof` payload:
+The first client message must be `open`, which binds the stream to one Session
+assignment. Later messages submit an operation, cancel the active operation, or
+renew the lease:
 
+```proto
+message SessionOperationInput {
+  oneof input {
+    SessionOperationOpen open = 1;
+    SessionOperationRequest submit = 2;
+    SessionOperationCancel cancel = 3;
+    SessionOperationHeartbeat heartbeat = 4;
+  }
+}
+
+message SessionOperationOpen { SessionIdentity identity = 1; }
+message SessionOperationCancel { string operation_id = 1; }
+message SessionOperationHeartbeat {}
+```
+
+`SessionOperationEvent` carries a per-operation strictly increasing sequence
+number, an `operation_id` envelope, and a `oneof` payload:
+
+- `opened`: stream-level confirmation with sequence zero and the
+  server-observed lease timestamp; it is not exposed on the public WebSocket;
 - `accepted`: the owner runtimed admitted the operation to its FIFO queue;
 - `output`: bounded `stdout` or `stderr` bytes for a command Runtime;
 - `progress`: a Runtime-defined, bounded event (`text_delta`,
   `tool_call_started`, `tool_call_finished`, or `status`), with a typed kind,
   optional tool identity, and JSON payload;
-- `completed`: the same bounded `SessionCommandResult` returned by the unary
-  operation, when applicable;
+- `completed`: the same bounded `SessionCommandResult` returned by the terminal
+  command result, when applicable;
 - `failed`: a terminal gRPC-compatible code and safe message.
 
-The owner runtimed—not the transport—assigns the sequence numbers. It forwards
-the Runtime Server event stream while its queue entry is active. This keeps the
-queue's mutation ordering intact even when a request lands on a non-owner
-Runtime Pod and is forwarded once to the owner.
+The owner runtimed—not the transport—assigns operation sequences and persists
+events. It forwards Runtime Server events on a per-Session stream that is reused
+across operations, so cancellation and heartbeats do not tear down the channel.
+The Runtime Server echoes the submitted idempotency key as `operation_id` on
+every event it emits. A non-owner Runtime Pod forwards the complete duplex
+stream to the owner rather than forwarding each operation separately.
+
+A stream carries one in-flight operation at a time; a second `submit` before the
+terminal event is a protocol error. A queue rejection, timeout, cancellation, or
+Runtime Server operation error is a terminal `failed` event and leaves the
+stream open for the next operation. Malformed frames, a missing `open`, or an
+invalid cancel terminate the stream.
+
+A client can attach to an existing operation instead of submitting new work. It
+sends `submit` with the operation's idempotency key, `after_sequence`, and no
+operation payload. The owner runtimed attaches to the operation's retained
+journal, replays retained events strictly after the cursor, and then follows
+live events. Attaching never submits to the Runtime Server and never re-executes
+the operation. Terminal journals are retained only for the configured retention
+window; after TTL or count pruning, attaching returns `NotFound`. The public
+Session WebSocket does not currently expose a cursor, so durable replay after a
+client disconnect remains out of scope.
 
 The public endpoint is the aggregated Session WebSocket:
 
@@ -73,63 +113,24 @@ wss://<kubernetes-api>/apis/sessions.kruntimes.io/v1alpha1/namespaces/{namespace
 Upgrade: websocket
 ```
 
-Clients submit a JSON `send` frame with one operation and receive JSON event
-frames in sequence order. `cancel` cancels the active operation and
-`heartbeat` renews an enabled lease.
+The WebSocket JSON protocol is unchanged: `send`, `cancel`, and `heartbeat`
+frames are translated to the corresponding gRPC input frames. Opening the
+WebSocket opens one gRPC stream and sends `open`; the dataplane waits for
+`opened` before processing further frames. This replaces the former per-
+operation dial and per-connection lease RPC. Lease renewal uses the `heartbeat`
+input frame; the stream `open` records the initial server-observed heartbeat.
 
-Native clients use the same bearer token, client certificate, and CA as every
-other Kubernetes API request. Browser clients cannot set WebSocket headers, so
-Console exposes a same-origin proxy at
-`/api/namespaces/{namespace}/runs/{name}/session` and forwards the session
-cookie token. A request that cannot be authenticated or authorized fails before
-any event is returned with the Kubernetes HTTP error mapping. Once event bytes
-have been written, a terminal failure is represented by a `failed` event
-because HTTP status cannot safely change mid-stream.
+A heartbeat frame carries no client timestamp. The owner updates its
+server-observed lease state and forwards the frame to the Runtime Server, which
+records its own timestamp. Heartbeats are independent of operation activity: an
+idle Session stays alive only while heartbeats arrive, and a long-running
+operation does not renew the lease by itself.
 
-The HTTP upgrade is authenticated and authorized by kube-apiserver before the
-proxied connection is accepted. Browser requests must be same-origin at
-Console; native clients use normal kubeconfig credentials. Opening a connection
-does not submit an operation. The first version allows one in-flight operation
-per connection; this matches one agent turn at a time and does not invent
-operation multiplexing semantics.
-
-The SDK's `Send` writes an internal frame like this:
-
-```json
-{
-  "type": "send",
-  "idempotencyKey": "optional-client-key",
-  "operation": {
-    "command": {"shell": "classify and label issue #123"}
-  }
-}
-```
-
-The Run extension API forwards `operation` through the existing operation admission path.
-It returns an ordered `SessionOperationEvent` in each server text frame. The
-first `accepted` event provides the server-generated operation ID, which the
-SDK returns from `Send`; `Receive` exposes subsequent events without exposing
-frames or WebSocket details:
-
-```json
-{
-  "sequence": 1,
-  "type": "accepted",
-  "accepted": {"operationID": "op-7b7b"}
-}
-```
-
-During the operation, `Cancel(operationID)` writes the internal frame
-`{"type":"cancel","operationID":"op-7b7b"}`. The Run extension API rejects a
-cancellation whose ID is not the current operation. A second `send` before a
-terminal event is a connection protocol error. The SDK sends
-`{"type":"heartbeat"}` application frames to renew a configured lease.
-Arbitrary interactive input or approval messages are not yet part of the
-Runtime protocol.
-
-An error before WebSocket upgrade is an ordinary HTTP error. An error after
-upgrade is sent as `{"type":"error","error":"..."}`. The connection may remain
-open for another operation; an HTTP status cannot change after a successful upgrade.
+Cancellation is per operation. The `cancel` frame identifies the active
+operation; the owner cancels only that operation, the stream remains usable, and
+the operation ends with a `failed` event. Operation timeout and caller
+cancellation are propagated to the Runtime Server as a cancel frame so the
+shared Session stream stays healthy.
 
 The HTTP representation uses lower-case protocol values: output `stream` is
 `stdout` or `stderr`; progress `kind` is `status`, `text_delta`,
@@ -168,7 +169,7 @@ The public data-plane vocabulary is transport-independent:
 | `RunCommand` / `run_command` | open a connection, execute one command with incremental output, and close the connection |
 | `WriteFile` / `write_file` and the other file helpers | open a connection, submit one file mutation, and close the connection |
 
-The SDK does not expose `Stream`, `Resume`, `StreamWebSocket`, NDJSON, or
+The SDK does not expose `Stream`, `Attach`, `StreamWebSocket`, NDJSON, or
 WebSocket names. Internally it maintains a persistent, authenticated,
 bidirectional WebSocket connection. Client messages carry an operation request
 or cancellation; server messages carry the ordered `SessionOperationEvent` and
@@ -205,9 +206,11 @@ kube-apiserver authenticates the caller and authorizes `get` on
 `sessions.kruntimes.io/runs/session` for the target Session Run. `Cancel`,
 Run extension API shutdown, immediate Session termination, and the
 effective operation timeout cancel an active Runtime Server operation and free
-the queue entry. Closing the SDK Session connection only detaches the event
-consumer; it does not cancel admitted work or release Session capacity. The
-owner runtimed continues to enforce the operation timeout and Session lease.
+the queue entry. Closing the SDK Session connection closes the duplex operation
+stream. In this version it also cancels the active operation and releases its
+queue entry; it does not release Session capacity or bypass the Session lease.
+The owner runtimed continues to enforce the operation timeout and Session lease.
+A future version may detach the event consumer without cancelling admitted work.
 `Drain` accepts an already admitted operation and rejects new ones as it does
 today.
 
@@ -220,10 +223,13 @@ results and each API JSON line.
 
 ## Compatibility and rollout
 
-This is a breaking Session API change: `ExecuteSessionOperation`,
-`operations:execute`, `operations:stream`, and operation-resume HTTP endpoints
-are removed. Built-in Runtimes implement `StreamSessionOperation`; the Run
-extension API maps an unavailable implementation to a capability error.
+This is a breaking Runtime gRPC change: `StreamSessionOperation` is now a
+duplex stream, and every Runtime Server must implement the new input frames and
+the `opened` event. Built-in Runtime images are updated together with runtimed;
+a custom Runtime Server must be rebuilt against the new contract. The public
+Session WebSocket and SDK APIs are unchanged. The previously documented unary
+`RenewSessionLease` RPC was removed; lease renewal is carried by `heartbeat`
+frames.
 
 The Go and Python Session SDKs expose `AcquireSandbox`, `OpenSession`, `Send`,
 `Receive`, `Cancel`, `Session.Close`, and `Sandbox.Release` rather than

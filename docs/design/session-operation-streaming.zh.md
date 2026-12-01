@@ -23,8 +23,8 @@ Runtime 的一次 operation 可能要经过多次 model request 和 tool call �
 - Runtime Pod 丢失后的 durable event retention 或 replay。
 - client disconnect 后的 durable operation replay。live operation 可以在 connection 关闭后继续，
 但仍受其普通 timeout 与 Session lease 约束；disconnected client 没有 retained event cursor。
-- Runtime 定义的双向 user input 或 approval。WebSocket transport 支持 client cancellation；更多消息需要单独的
-  Runtime protocol extension 与 operation admission design。
+- Runtime 定义的 interactive user input 或 approval。双工流已经承载 `open`、`submit`、`cancel` 与
+  `heartbeat` frame，但任意 Runtime-specific user input 仍是单独的 protocol extension。
 - 将高频 event 写入 `Run.status`、Kubernetes Events 或 container logs。runtimed structured log 仍是
   audit path。
 
@@ -34,74 +34,78 @@ durable operation record、idempotent turn submission 和 cursor-based replay �
 
 ## API
 
-Runtime gRPC contract 增加 server-streaming method：
+Runtime gRPC contract 为每个 Session connection 暴露一条持久双工流：
 
 ```proto
-rpc StreamSessionOperation(SessionOperationRequest)
+rpc StreamSessionOperation(stream SessionOperationInput)
     returns (stream SessionOperationEvent);
 ```
 
-`SessionOperationEvent` 具有每个 operation 严格递增的 sequence number，以及 `oneof` payload：
+client 的第一条 message 必须是 `open`，把流绑定到一个 Session assignment。后续 message 提交
+operation、取消 active operation，或续租：
 
+```proto
+message SessionOperationInput {
+  oneof input {
+    SessionOperationOpen open = 1;
+    SessionOperationRequest submit = 2;
+    SessionOperationCancel cancel = 3;
+    SessionOperationHeartbeat heartbeat = 4;
+  }
+}
+
+message SessionOperationOpen { SessionIdentity identity = 1; }
+message SessionOperationCancel { string operation_id = 1; }
+message SessionOperationHeartbeat {}
+```
+
+`SessionOperationEvent` 具有每个 operation 严格递增的 sequence number、`operation_id` envelope，以及
+`oneof` payload：
+
+- `opened`：stream-level 确认事件，sequence 为 0，携带 server-observed lease timestamp；不暴露给公开
+  WebSocket；
 - `accepted`：owner runtimed 已将 operation admission 到 FIFO queue；
 - `output`：command Runtime 的有界 `stdout` 或 `stderr` bytes；
 - `progress`：Runtime 定义的有界 event（`text_delta`、`tool_call_started`、
   `tool_call_finished` 或 `status`），包括 typed kind、可选 tool identity 和 JSON payload；
-- `completed`：适用时，与 unary operation 返回相同的有界 `SessionCommandResult`；
+- `completed`：适用时，command 的 terminal result；
 - `failed`：terminal 的 gRPC-compatible code 与安全 message。
 
-由 owner runtimed 而非 transport 分配 sequence number。它在 queue entry 处于 active 时转发 Runtime
-Server event stream。这样即使 request 到达非 owner Runtime Pod、再单跳转发给 owner，也不会破坏
-queue mutation ordering。
+由 owner runtimed 而非 transport 分配 operation sequence 并持久化 event。它在跨 operation 复用的
+per-Session stream 上转发 Runtime Server event，因此 cancel 与 heartbeat 不会拆掉通道。Runtime Server
+在它发出的每个 event 上回显 submit 的 idempotency key 作为 `operation_id`。非 owner Runtime Pod 转发
+整条双工流给 owner，而不是逐 operation 转发。
 
-公开的实时 operation endpoint 仅支持持久双向 WebSocket；旧的 unary HTTP 与 NDJSON endpoint 已移除。
-upgrade 前使用普通 HTTP authentication、authorization 与 error mapping；upgrade 后以 event frame
-或 `{"type":"error","error":"..."}` 表示失败。
+一条流同一时刻只承载一个 in-flight operation；terminal event 之前第二次 `submit` 是 protocol error。
+queue rejection、timeout、cancellation 或 Runtime Server operation error 都是 terminal `failed` event，
+流保持打开以处理下一个 operation。malformed frame、缺少 `open` 或非法 cancel 会终止流。
 
-Session connection 的内部 transport 是已有的 operation WebSocket：
+client 可以 attach 到一个已存在的 operation，而不是提交新 work。它发送带 operation 的 idempotency key、
+`after_sequence`、且没有 operation payload 的 `submit`。owner runtimed 附着到该 operation 的 retained
+journal，重放 cursor 之后的 retained event，然后继续跟随 live event。attach 绝不会 submit 到 Runtime
+Server，也绝不会重新执行该 operation。terminal journal 只在配置的 retention 窗口内保留；TTL 或数量
+清理之后，attach 会返回 `NotFound`。公开的 Session WebSocket 当前不暴露 cursor，因此 client
+disconnect 后的 durable replay 仍然不在范围内。
+
+公开 endpoint 仍是聚合 Session WebSocket：
 
 ```text
-GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}/operations:ws
+wss://<kubernetes-api>/apis/sessions.kruntimes.io/v1alpha1/namespaces/{namespace}/runs/{name}/session
 Upgrade: websocket
 ```
 
-HTTP upgrade 会在 connection 被接受前完成 authentication 和 authorization。带有 `Origin` header 的 browser
-request 必须为 same-origin；不带 `Origin` 的 native client 继续在 upgrade request 中使用 bearer token 或 client
-certificate。打开 connection 不会提交 operation。首个版本每条 connection 只允许一个 in-flight
-operation；这符合每次一个 agent turn 的模型，并且不会虚构 operation multiplexing semantics。
+WebSocket JSON protocol 不变：`send`、`cancel`、`heartbeat` frame 会被翻译成对应的 gRPC input frame。
+打开 WebSocket 会打开一条 gRPC stream 并发送 `open`；dataplane 等到 `opened` 后再处理后续 frame。
+这取代了原先每 operation dial 与每 connection 调用 lease RPC 的行为。lease 续租使用 `heartbeat`
+input frame；stream 的 `open` 记录初始的 server-observed heartbeat。
 
-SDK 的 `Send` 会写入类似下面的内部 frame：
+heartbeat frame 不携带 client timestamp。owner 更新自己的 server-observed lease state，并把 frame 转发给
+Runtime Server，由后者记录自己的 timestamp。heartbeat 与 operation activity 相互独立：idle Session 只有在
+heartbeat 持续到达时才存活，长时间 operation 本身不会续租。
 
-```json
-{
-  "type": "send",
-  "idempotencyKey": "optional-client-key",
-  "operation": {
-    "command": {"shell": "classify and label issue #123"}
-  }
-}
-```
-
-Run extension API 通过已有 operation admission path 转发 `operation`。它为每个有序
-`SessionOperationEvent` 返回一个 server text frame。第一个 `accepted` event 提供 server-generated
-operation ID，SDK 将其作为 `Send` 的返回值；`Receive` 暴露后续 event，但不暴露 frame 或 WebSocket 细节：
-
-```json
-{
-  "sequence": 1,
-  "type": "accepted",
-  "accepted": {"operationID": "op-7b7b"}
-}
-```
-
-operation 期间，`Cancel(operationID)` 写入内部 frame
-`{"type":"cancel","operationID":"op-7b7b"}`。Run extension API 拒绝 ID 不是当前 operation 的 cancellation。
-terminal event 前第二个 `send` 是 connection protocol error。SDK 通过 application frame
-`{"type":"heartbeat"}` 续租已配置的 lease。任意 interactive input 或 approval message 尚未成为
-Runtime protocol 的一部分。
-
-WebSocket upgrade 前的 error 仍是普通 HTTP error。upgrade 后的 error 将以
-`{"type":"error","error":"..."}` 发送，connection 可继续处理下一个 operation；成功 upgrade 后不能再更改 HTTP status。
+cancellation 按 operation 生效。`cancel` frame 标识 active operation；owner 只取消该 operation，流仍可用，
+operation 以 `failed` event 结束。operation timeout 和 caller cancellation 会以 cancel frame 传播到
+Runtime Server，以保持共享 Session stream 健康。
 
 HTTP representation 使用小写 protocol value：output 的 `stream` 为 `stdout` 或 `stderr`；progress 的
 `kind` 为 `status`、`text_delta`、`tool_call_started` 或 `tool_call_finished`。二进制 `data` field 使用标准
@@ -137,7 +141,7 @@ capacity 在 `AcquireSandbox` 创建 Run 并由 scheduler 分配给 Runtime Pod 
 | `RunCommand` / `run_command` | 打开 connection、带增量输出执行一条 command，然后关闭 connection |
 | `WriteFile` / `write_file` 及其他 file helper | 打开 connection、提交一次 file mutation，然后关闭 connection |
 
-SDK 不暴露 `Stream`、`Resume`、`StreamWebSocket`、NDJSON 或 WebSocket 名称。其内部维护一个持久、
+SDK 不暴露 `Stream`、`Attach`、`StreamWebSocket`、NDJSON 或 WebSocket 名称。其内部维护一个持久、
 已认证的双向 WebSocket connection。client message 携带 operation request 或 cancellation；server
 message 携带有序的 `SessionOperationEvent` 及 operation ID。upgrade 后的 API error 会转换为 typed
 SDK transport error，而不是普通 event。
@@ -164,9 +168,10 @@ live-connection contract。
 kube-apiserver 认证 caller，并授权目标 Session Run 的
 `sessions.kruntimes.io/runs/session` `get` 权限。`Cancel`、Run extension API shutdown、Immediate
 Session termination 和 effective operation timeout 会取消 active Runtime Server operation 并释放 queue entry。
-关闭 SDK Session connection 只会 detach event consumer，不会取消已 admission 的 work，也不会 release
-Session capacity。owner runtimed 继续强制 operation timeout 与 Session lease。`Drain` 允许已 admission 的
-operation 完成，并像现在一样拒绝新的 operation。
+关闭 SDK Session connection 会关闭双工 operation stream。当前版本还会取消 active operation 并释放其
+queue entry；它不会 release Session capacity，也不会绕过 Session lease。owner runtimed 继续强制
+operation timeout 与 Session lease。`Drain` 允许已 admission 的 operation 完成，并像现在一样拒绝新的
+operation。未来版本可能改为只 detach event consumer 而不取消已 admission 的 work。
 
 runtimed 限制每个 Runtime-emitted event，并直接转发 event，而不累计无界 response buffer。超限或 malformed
 event 会以 resource-limit failure 结束 operation。Runtime 提供的 progress 不能包含 credential、command stdin
@@ -174,8 +179,10 @@ event 会以 resource-limit failure 结束 operation。Runtime 提供的 progres
 
 ## 兼容性与 rollout
 
-`ExecuteSessionOperation`、`operations:execute` 与 NDJSON `operations:stream` endpoint 均已移除。
-所有 built-in Runtime 都通过 `StreamSessionOperation` 实现 operation；custom Runtime 也必须实现该 method。
+这是 breaking 的 Runtime gRPC 变更：`StreamSessionOperation` 现在是双工流，所有 Runtime Server 都必须实现
+新的 input frame 与 `opened` event。built-in Runtime image 与 runtimed 一起更新；custom Runtime Server 必须
+基于新 contract 重新构建。公开的 Session WebSocket 与 SDK API 不变。原先文档中的 unary
+`RenewSessionLease` RPC 已移除；lease 续租由 `heartbeat` frame 承载。
 
 Go 与 Python Session SDK 暴露 `AcquireSandbox`、`OpenSession`、`Send`、`Receive`、`Cancel`、
 `Session.Close` 与 `Sandbox.Release`，而不是 transport-specific streaming helper；此外还在这套

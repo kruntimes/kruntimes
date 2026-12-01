@@ -25,6 +25,22 @@ helm template kruntimes ./charts/kruntimes --namespace kruntimes-system
 Contributor-only Make variables and chart validation commands are documented in
 the [Development Guide](development.md) and [Testing Guide](testing.md).
 
+## Session Journal Retention
+
+Session operation events are persisted in a per-operation journal so a reader
+can attach and replay retained events after a cursor. Terminal journals can be
+pruned before the Run is deleted:
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `runtimed.session.journalTerminalTTL` | `0s` | Delete a terminal journal once this much time has elapsed since its terminal event. `0s` disables TTL pruning. |
+| `runtimed.session.journalMaxTerminalPerRun` | `0` | Keep at most this many terminal journals per Session Run, deleting the oldest first. `0` disables count pruning. |
+| `runtimed.session.journalGCInterval` | `1m` | How often runtimed prunes terminal journals. `0` falls back to `1m` when either limit is configured. |
+
+Both limits can be set together. Non-terminal journals and active operations
+are never pruned. After a journal is pruned, attaching to that operation returns
+`NotFound`; durable replay is available only within the retention window.
+
 ## Console TLS
 
 The Console is installed with the `kruntimes` chart and exposes HTTPS only. By

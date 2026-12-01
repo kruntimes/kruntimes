@@ -324,7 +324,7 @@ Run extension API 自行执行有界请求处理。下文的表格保留为历�
 | HTTP API | `SessionRuntime` method | 行为 |
 | --- | --- |
 | `GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}` | `GetSessionStatus` | 返回 readiness 与 bounded session metadata |
-| `GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}/operations:ws` | `RenewSessionLease`、`StreamSessionOperation` | 持久 Session connection；认证后的打开和私有 `heartbeat` frame 会续租，client 发送 `send`/`cancel` frame 并接收有序 event frame |
+| `GET /v1/namespaces/{namespace}/runtimes/{runtime}/sessions/{runUID}/operations:ws` | `StreamSessionOperation` | 持久 Session connection；认证后的打开和私有 `heartbeat` frame 会续租，client 发送 `send`/`cancel` frame 并接收有序 event frame |
 
 Session workspace 文件访问通过聚合 Session API（而非 gateway）使用 `ReadSessionFile` 与
 `ListSessionFiles`：
@@ -431,9 +431,8 @@ Session support 不在 `Runtime.spec` 中声明。
 service SessionRuntime {
   rpc RegisterSession(RegisterSessionRequest) returns (SessionStatus);
   rpc GetSessionStatus(GetSessionStatusRequest) returns (SessionStatus);
-  rpc RenewSessionLease(RenewSessionLeaseRequest) returns (SessionStatus);
-	 rpc StreamSessionOperation(SessionOperationRequest)
-	     returns (stream SessionOperationEvent);
+  rpc StreamSessionOperation(stream SessionOperationInput)
+      returns (stream SessionOperationEvent);
   rpc ReadSessionFile(ReadSessionFileRequest) returns (ReadSessionFileResponse);
   rpc ListSessionFiles(ListSessionFilesRequest) returns (ListSessionFilesResponse);
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
@@ -450,12 +449,13 @@ owner 时完成 queue admission 后调用本地 Runtime Server。`RegisterSessio
 immutable source inputs，以及由 Run annotations 复制得到的 `metadata` map；同一 identity 下调用是幂等的。
 metadata 是公开的、非敏感的上下文：Runtime 可以消费自己 domain 下的 annotation key，必须忽略未知 key。
 Secret 必须通过 Runtime Pod 的 mount 或 environment variable 提供，绝不能放入 Run annotation 或 Session metadata。
-`StreamSessionOperation` 包含恰好一个 `oneof`
-payload：command、file write、directory creation、delete 或 rename。其 request context 携带 command timeout；
-cancellation 终止对应 process group。read/list RPC 是 synchronous、有界的，不进入 mutation queue。本地
-Runtime Server 不路由 request，也不分配 operation state。`RenewSessionLease` 是幂等的，只更新独立记录的 lease
-heartbeat timestamp，绝不更新 command-idle activity。`CloseSession` 是幂等操作：owner runtimed 拒绝新的
-gateway operation 后，它清理 local state。
+`StreamSessionOperation` 打开一条持久双工通道。第一帧是携带 assignment identity 的 `open`；后续帧提交恰好一个
+`oneof` operation payload、取消 active operation，或续租。owner runtimed 串行化 operation 并分配 per-operation
+sequence；cancellation 只终止对应 process group，流保持打开。read/list RPC 是 synchronous、有界的，不进入
+mutation queue。本地 Runtime Server 不路由 request，也不分配 operation state。`open` 与 `heartbeat` input frame
+会更新独立记录的 lease heartbeat timestamp，绝不更新 command-idle activity。
+`SessionStatus.last_lease_heartbeat_unix_nano` 保留用于 runtimed 重启后的 recovery。`CloseSession` 是幂等操作：
+owner runtimed 拒绝新的 gateway operation 后，它清理 local state。
 
 external client 通过共享的 Runtime gateway Service 调用 HTTP，绝不直接访问 Runtime Server。gateway server
 调用目标 Runtime Service 的 `SessionRuntime` endpoint；owner runtimed 将已接受的 request proxy 到本地
