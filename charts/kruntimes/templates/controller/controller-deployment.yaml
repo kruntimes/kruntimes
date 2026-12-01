@@ -74,6 +74,9 @@ spec:
             - --session-max-queue-size={{ .Values.runtimed.session.maxQueueSize }}
             - --session-max-operation-timeout={{ .Values.runtimed.session.maxOperationTimeout }}
             - --session-close-timeout={{ .Values.runtimed.session.closeTimeout }}
+            - --session-journal-terminal-ttl={{ .Values.runtimed.session.journalTerminalTTL }}
+            - --session-journal-max-terminal-per-run={{ .Values.runtimed.session.journalMaxTerminalPerRun }}
+            - --session-journal-gc-interval={{ .Values.runtimed.session.journalGCInterval }}
             {{- $runExtensionAPI := include "kruntimes.runExtensionAPI.config" . | fromYaml }}
             {{- if $runExtensionAPI.enabled }}
             - --run-extension-api-namespace={{ .Release.Namespace }}
