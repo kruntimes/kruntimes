@@ -84,16 +84,39 @@ Command words are passed as `argv`; use `sh -c` for shell expansion. `exec`
 returns a non-zero CLI status when the operation fails or the command exits
 non-zero. It does not allocate a TTY or stream live stdin.
 
-Use `attach` to submit one shell command per line on the same Session
-connection. Each line is a separate operation. The prompt includes the Run
-name, for example `shell-session> `:
+Use `attach` with the default `--input shell` to send each input line as
+`command.shell`. Each line is a separate operation on the same Session
+connection. The prompt includes the Run name, for example `shell-session> `:
 
 ```bash
-krt session attach -n default shell-session
+krt session attach -n default shell-session --input shell
 ```
 
+Use `--input stdin` to send each input line as `command.stdin`. Both formats
+remove line endings, preserve other whitespace, and submit empty lines. The
+CLI leaves the other command fields empty unless supplied explicitly. The
+runtime decides how to handle each request.
+
+```bash
+printf '%s\n' 'hello' |
+  krt session attach -n default my-session --input stdin
+```
+
+If the runtime expects an executable, put the command and its arguments after
+`--` to set `command.argv`. For example, the bash runtime can pass each line
+to `cat`.
+
+```bash
+printf '%s\n' 'hello' |
+  krt session attach -n default shell-session --input stdin -- cat -n
+```
+
+With either line-based input mode, use `--env KEY=VALUE` (repeatable),
+`--working-directory PATH`, and `--timeout 5s` to set fields on every request.
+
 For scripts, `attach` accepts one JSON operation per input line and can emit
-one JSON event per output line:
+one JSON event per output line. Use `--input ndjson` when command fields vary
+by line. JSON values for `command.stdin` are base64-encoded strings.
 
 ```bash
 printf '%s\n' '{"command":{"shell":"echo hello"}}' |

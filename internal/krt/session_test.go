@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -171,7 +172,7 @@ func TestSessionAttachAcceptsNDJSONOperationsAndEmitsEvents(t *testing.T) {
 	})
 	var stdout, stderr bytes.Buffer
 	input := strings.NewReader("{\"command\":{\"shell\":\"echo 1\"}}\n{\"command\":{\"shell\":\"echo 2\"}}\n")
-	if err := attachSession(t.Context(), session, "ready", input, &stdout, &stderr, sessionOutputNDJSON, sessionOutputNDJSON, false); err != nil {
+	if err := attachSession(t.Context(), session, "ready", input, &stdout, &stderr, sessionAttachInput{format: sessionOutputNDJSON}, sessionOutputNDJSON, false); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
@@ -186,6 +187,57 @@ func TestSessionAttachAcceptsNDJSONOperationsAndEmitsEvents(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "ready>") {
 		t.Errorf("non-interactive attach printed prompt: %q", stderr.String())
+	}
+}
+
+func TestSessionAttachSendsLineOperations(t *testing.T) {
+	for _, tc := range []struct {
+		format   string
+		template sandbox.Command
+	}{
+		{format: sessionInputShell},
+		{format: sessionInputStdin},
+		{
+			format:   sessionInputStdin,
+			template: sandbox.Command{Argv: []string{"cat"}, WorkingDirectory: "work", Env: map[string]string{"MODE": "test"}, TimeoutMillis: 1000},
+		},
+	} {
+		lines := []string{"  message  ", "", "last"}
+		session := testKRTSession(t, func(connection *websocket.Conn) {
+			for index, line := range lines {
+				var send struct {
+					Type      string            `json:"type"`
+					Operation sandbox.Operation `json:"operation"`
+				}
+				if err := connection.ReadJSON(&send); err != nil {
+					t.Errorf("read operation %d: %v", index, err)
+					return
+				}
+				want := tc.template
+				if tc.format == sessionInputShell {
+					want.Shell = line
+				} else if line != "" {
+					want.Stdin = []byte(line)
+				}
+				if send.Type != "send" || !reflect.DeepEqual(send.Operation.Command, &want) {
+					t.Errorf("operation %d command = %+v, want %+v", index, send.Operation.Command, &want)
+				}
+				for _, frame := range []string{
+					fmt.Sprintf(`{"sequence":1,"type":"accepted","accepted":{"operationID":"op-%d"}}`, index),
+					`{"sequence":2,"type":"completed","completed":{"command":{"exitCode":0}}}`,
+				} {
+					if err := connection.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+						t.Errorf("write event: %v", err)
+						return
+					}
+				}
+			}
+		})
+		options := sessionAttachInput{format: tc.format, command: tc.template}
+		input := strings.NewReader(strings.Join(lines, "\n"))
+		if err := attachSession(t.Context(), session, "ready", input, io.Discard, io.Discard, options, sessionOutputText, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -206,7 +258,7 @@ func TestSessionAttachKeepsFailureExitAfterLaterSuccess(t *testing.T) {
 		}
 	})
 	var stdout, stderr bytes.Buffer
-	err := attachSession(t.Context(), session, "ready", strings.NewReader("exit 7\necho recovered\n"), &stdout, &stderr, "command", sessionOutputText, false)
+	err := attachSession(t.Context(), session, "ready", strings.NewReader("exit 7\necho recovered\n"), &stdout, &stderr, sessionAttachInput{format: sessionInputShell}, sessionOutputText, false)
 	if !isSessionOperationFailure(err) || !strings.Contains(err.Error(), "status 7") {
 		t.Fatalf("attach result = %v, want first operation failure", err)
 	}
