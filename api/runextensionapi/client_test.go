@@ -26,6 +26,15 @@ func newTestClient(t *testing.T, handler http.Handler) (*Client, *httptest.Serve
 	return client, server
 }
 
+func expandAPIPath(pattern, namespace, name string) string {
+	return strings.NewReplacer("{namespace}", namespace, "{name}", name).Replace(pattern)
+}
+
+func expandAPIFilePath(pattern, namespace, name, path string) string {
+	expanded := expandAPIPath(pattern, namespace, name)
+	return strings.Replace(expanded, "{path...}", path, 1)
+}
+
 func TestRunLogsBuildAggregatedRequest(t *testing.T) {
 	var seen *http.Request
 	client, _ := newTestClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -42,7 +51,7 @@ func TestRunLogsBuildAggregatedRequest(t *testing.T) {
 	if seen == nil {
 		t.Fatal("log request was not observed")
 	}
-	if got, want := seen.URL.Path, "/apis/logs.kruntimes.io/v1alpha1/namespaces/team-a/runs/run-a/log"; got != want {
+	if got, want := seen.URL.Path, expandAPIPath(RunLogPath, "team-a", "run-a"); got != want {
 		t.Fatalf("path = %q, want %q", got, want)
 	}
 	query := seen.URL.Query()
@@ -90,7 +99,7 @@ func TestWithBearerTokenForwardsRelayCredential(t *testing.T) {
 func TestNewExecutorUsesAggregatedPath(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	client, _ := newTestClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if got, want := request.URL.Path, "/apis/sessions.kruntimes.io/v1alpha1/namespaces/team-a/runs/shell/session"; got != want {
+		if got, want := request.URL.Path, expandAPIPath(SessionPath, "team-a", "shell"); got != want {
 			t.Errorf("path = %q, want %q", got, want)
 		}
 		if got := request.Header.Get("Authorization"); got != "Bearer caller-token" {
@@ -262,7 +271,12 @@ func TestListAndReadSessionFiles(t *testing.T) {
 	if string(contents) != "hello" || !truncated {
 		t.Fatalf("contents = %q truncated = %t", contents, truncated)
 	}
-	if len(requests) != 2 || !strings.Contains(requests[0], "path=notes") || !strings.Contains(requests[0], "limit=2") || !strings.Contains(requests[1], "maxBytes=64") {
+	if len(requests) != 2 ||
+		!strings.Contains(requests[0], expandAPIPath(SessionFilesPath, "team-a", "shell")) ||
+		!strings.Contains(requests[0], "path=notes") ||
+		!strings.Contains(requests[0], "limit=2") ||
+		!strings.Contains(requests[1], expandAPIFilePath(SessionFilePath, "team-a", "shell", "notes/a.txt")) ||
+		!strings.Contains(requests[1], "maxBytes=64") {
 		t.Fatalf("requests = %#v", requests)
 	}
 }
@@ -293,7 +307,7 @@ func TestAPIErrorDecodesStatusAndBackendError(t *testing.T) {
 func TestInvokeSendsInputAndInvocationID(t *testing.T) {
 	var body []byte
 	client, _ := newTestClient(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if got, want := request.URL.Path, "/apis/functions.kruntimes.io/v1alpha1/namespaces/team-a/runs/handler/function"; got != want {
+		if got, want := request.URL.Path, expandAPIPath(FunctionPath, "team-a", "handler"); got != want {
 			t.Errorf("path = %q, want %q", got, want)
 		}
 		if got := request.Header.Get("X-Kruntime-Invocation-ID"); got != "inv-1" {

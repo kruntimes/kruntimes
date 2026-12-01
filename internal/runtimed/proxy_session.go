@@ -2,6 +2,9 @@ package runtimed
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +25,7 @@ import (
 
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
+	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 )
 
 const (
@@ -36,15 +40,17 @@ const (
 type sessionRuntimeProxy struct {
 	pb.UnimplementedSessionRuntimeServer
 
-	reader         client.Reader
-	podReader      client.Reader
-	local          pb.SessionRuntimeClient
-	namespace      string
-	runtimeName    string
-	podName        string
-	statusPort     string
-	operations     *SessionOperationQueue
-	operationStore *sessionOperationStore
+	reader      client.Reader
+	podReader   client.Reader
+	local       pb.SessionRuntimeClient
+	namespace   string
+	runtimeName string
+	podName     string
+	statusPort  string
+	// operationQueue must be the same instance as Controller.SessionOperationQueue.
+	operationQueue *session.OperationQueue
+	operationStore *session.OperationStore
+	runtimeStreams *session.StreamManager
 	dialPeer       func(context.Context, string) (pb.SessionRuntimeClient, io.Closer, error)
 	logWriter      io.Writer
 	logMu          sync.Mutex
@@ -63,6 +69,8 @@ func newSessionRuntimeProxy(
 	podReader client.Reader,
 	local pb.SessionRuntimeClient,
 	namespace, runtimeName, podName, statusPort string,
+	// operationQueue must be the same instance as Controller.SessionOperationQueue.
+	operationQueue *session.OperationQueue,
 ) *sessionRuntimeProxy {
 	return &sessionRuntimeProxy{
 		reader:         reader,
@@ -72,8 +80,9 @@ func newSessionRuntimeProxy(
 		runtimeName:    runtimeName,
 		podName:        podName,
 		statusPort:     statusPort,
-		operations:     NewSessionOperationQueue(0, 0),
-		operationStore: newSessionOperationStore(nil, nil),
+		operationQueue: operationQueue,
+		operationStore: session.NewOperationStore(session.NewMemoryJournalBackend(), session.JournalRetention{}),
+		runtimeStreams: session.NewStreamManager(local),
 		dialPeer:       dialSessionRuntimePeer,
 		logWriter:      os.Stdout,
 	}
@@ -88,198 +97,432 @@ func (s *sessionRuntimeProxy) GetSessionStatus(ctx context.Context, req *pb.GetS
 	return route.client.GetSessionStatus(route.ctx, req)
 }
 
-// RenewSessionLease accepts a heartbeat only through the owner runtimed. It updates
-// both owner lease state and Runtime Server state so recovery retains the
-// authoritative timestamp after a runtimed restart.
-func (s *sessionRuntimeProxy) RenewSessionLease(ctx context.Context, req *pb.RenewSessionLeaseRequest) (*pb.SessionStatus, error) {
-	route, err := s.route(ctx, req.GetIdentity())
-	if err != nil {
-		return nil, err
-	}
-	defer route.closer.Close()
-	if !route.owner {
-		return route.client.RenewSessionLease(route.ctx, req)
-	}
-	response, err := route.client.RenewSessionLease(route.ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	if s.operations != nil {
-		heartbeat := time.Now()
-		if response.GetLastLeaseHeartbeatUnixNano() > 0 {
-			heartbeat = time.Unix(0, response.GetLastLeaseHeartbeatUnixNano())
-		}
-		s.operations.RenewLease(string(route.run.UID), heartbeat)
-	}
-	return response, nil
-}
-
-// StreamSessionOperation forwards one ordered operation event stream. Queue
-// ownership remains with owner runtimed even when this request first reaches a
-// different Runtime Pod through the Runtime Service.
-func (s *sessionRuntimeProxy) StreamSessionOperation(req *pb.SessionOperationRequest, server pb.SessionRuntime_StreamSessionOperationServer) error {
-	route, err := s.route(server.Context(), req.GetIdentity())
+// StreamSessionOperation serves one duplex Session operation channel. The first
+// input frame opens the stream; subsequent frames submit operations, cancel the
+// active operation, or renew the lease. Queue ownership remains with the owner
+// runtimed even when the stream first reaches a different Runtime Pod.
+func (s *sessionRuntimeProxy) StreamSessionOperation(stream pb.SessionRuntime_StreamSessionOperationServer) error {
+	first, err := stream.Recv()
 	if err != nil {
 		return err
 	}
-	defer route.closer.Close()
-	if !route.owner {
-		stream, err := route.client.StreamSessionOperation(route.ctx, req)
-		if err != nil {
-			return err
-		}
-		return forwardSessionOperationEvents(stream, nil, server.Send, nil, nil)
+	open := first.GetOpen()
+	if open == nil || open.GetIdentity() == nil {
+		return status.Error(codes.InvalidArgument, "session operation stream must start with open")
 	}
-	operationID := req.GetIdempotencyKey()
+	route, err := s.route(stream.Context(), open.GetIdentity())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = route.closer.Close() }()
+	if !route.owner {
+		return s.forwardSessionOperationStream(stream, first, route)
+	}
+	return s.serveOwnerSessionOperationStream(stream, route)
+}
+
+func (s *sessionRuntimeProxy) forwardSessionOperationStream(
+	stream pb.SessionRuntime_StreamSessionOperationServer,
+	first *pb.SessionOperationInput,
+	route sessionRoute,
+) error {
+	peer, err := route.client.StreamSessionOperation(route.ctx)
+	if err != nil {
+		return err
+	}
+	if err := peer.Send(first); err != nil {
+		return err
+	}
+	errCh := make(chan error, 2)
+	done := make(chan struct{})
+	var finishOnce sync.Once
+	finish := func(err error) {
+		finishOnce.Do(func() {
+			if err != nil {
+				errCh <- err
+				return
+			}
+			close(done)
+		})
+	}
+	go func() {
+		for {
+			input, err := stream.Recv()
+			if err != nil {
+				if err == io.EOF {
+					_ = peer.CloseSend()
+					finish(nil)
+					return
+				}
+				finish(err)
+				return
+			}
+			if err := peer.Send(input); err != nil {
+				finish(err)
+				return
+			}
+		}
+	}()
+	go func() {
+		for {
+			event, err := peer.Recv()
+			if err != nil {
+				if err == io.EOF {
+					finish(nil)
+					return
+				}
+				finish(err)
+				return
+			}
+			if err := stream.Send(event); err != nil {
+				finish(err)
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-errCh:
+		return err
+	case <-done:
+		return nil
+	case <-route.ctx.Done():
+		return status.FromContextError(route.ctx.Err()).Err()
+	}
+}
+
+func (s *sessionRuntimeProxy) serveOwnerSessionOperationStream(
+	stream pb.SessionRuntime_StreamSessionOperationServer,
+	route sessionRoute,
+) error {
+	if s.runtimeStreams == nil {
+		return status.Error(codes.FailedPrecondition, "Session Runtime stream manager is not configured")
+	}
+	// Opening the Runtime Server stream records the server-observed lease
+	// timestamp for this connection and replaces the previous unary touch. A
+	// reused stream still needs an explicit heartbeat so a new external
+	// connection refreshes the Runtime Server recovery timestamp.
+	runtimeStream, err := s.runtimeStreams.Ensure(route.run)
+	if err != nil {
+		return err
+	}
+	if err := runtimeStream.Heartbeat(); err != nil {
+		return err
+	}
+	lease := time.Now()
+	s.operationQueue.RenewLease(string(route.run.UID), lease)
+	if err := stream.Send(&pb.SessionOperationEvent{
+		Event: &pb.SessionOperationEvent_Opened{Opened: &pb.SessionOperationOpened{
+			LastLeaseHeartbeatUnixNano: lease.UnixNano(),
+		}},
+	}); err != nil {
+		return err
+	}
+
+	ctx := stream.Context()
+	done := make(chan struct{})
+	defer close(done)
+	events := make(chan *pb.SessionOperationEvent, 16)
+	senderErr := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case event := <-events:
+				if err := stream.Send(event); err != nil {
+					senderErr <- err
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	inputs := make(chan *pb.SessionOperationInput)
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			input, err := stream.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			select {
+			case inputs <- input:
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	sendEvent := func(event *pb.SessionOperationEvent) error {
+		select {
+		case events <- event:
+			return nil
+		case <-done:
+			return status.Error(codes.Canceled, "session operation stream closed")
+		}
+	}
+
+	var activeMu sync.Mutex
+	var active *sessionOperationState
+	var streamErr error
+	streamClosed := false
+	for streamErr == nil && !streamClosed {
+		select {
+		case input := <-inputs:
+			switch {
+			case input.GetOpen() != nil:
+				streamErr = status.Error(codes.InvalidArgument, "session operation stream is already open")
+			case input.GetSubmit() != nil:
+				streamErr = s.startSessionOperation(ctx, route, input.GetSubmit(), &activeMu, &active, sendEvent)
+			case input.GetCancel() != nil:
+				streamErr = cancelActiveSessionOperation(input.GetCancel().GetOperationId(), &activeMu, &active)
+			case input.GetHeartbeat() != nil:
+				streamErr = s.renewSessionOperationLease(ctx, route)
+			default:
+				streamErr = status.Error(codes.InvalidArgument, "session operation input is required")
+			}
+		case err := <-senderErr:
+			streamErr = err
+		case err := <-recvErr:
+			if err == io.EOF {
+				streamClosed = true
+			} else {
+				streamErr = err
+			}
+		}
+	}
+	activeMu.Lock()
+	if active != nil {
+		active.cancel()
+	}
+	activeMu.Unlock()
+	return streamErr
+}
+
+type sessionOperationState struct {
+	id     string
+	cancel context.CancelFunc
+}
+
+func (s *sessionRuntimeProxy) startSessionOperation(
+	streamCtx context.Context,
+	route sessionRoute,
+	request *pb.SessionOperationRequest,
+	activeMu *sync.Mutex,
+	active **sessionOperationState,
+	send func(*pb.SessionOperationEvent) error,
+) error {
+	operationID := request.GetIdempotencyKey()
 	if operationID == "" {
 		return status.Error(codes.InvalidArgument, "session operation idempotency key is required")
 	}
-	if req.GetOperation() == nil {
-		if req.GetResumeAfterSequence() < 0 {
-			return status.Error(codes.InvalidArgument, "session operation cursor cannot be negative")
-		}
-		return s.resumeSessionOperation(route.ctx, route.run, operationID, req.GetResumeAfterSequence(), server)
+	if request.GetOperation() == nil && request.GetAfterSequence() < 0 {
+		return status.Error(codes.InvalidArgument, "session operation cursor cannot be negative")
 	}
-	digest, err := sessionOperationRequestDigest(req)
+	activeMu.Lock()
+	if *active != nil {
+		activeMu.Unlock()
+		return status.Error(codes.FailedPrecondition, "session operation is already active")
+	}
+	operationCtx, cancel := context.WithCancel(streamCtx)
+	*active = &sessionOperationState{id: operationID, cancel: cancel}
+	activeMu.Unlock()
+	finish := func() {
+		activeMu.Lock()
+		if *active != nil && (*active).id == operationID {
+			*active = nil
+		}
+		activeMu.Unlock()
+	}
+	go func() {
+		defer func() {
+			finish()
+			cancel()
+		}()
+		s.runSessionOperation(operationCtx, route, request, send, finish)
+	}()
+	return nil
+}
+
+func cancelActiveSessionOperation(
+	operationID string,
+	activeMu *sync.Mutex,
+	active **sessionOperationState,
+) error {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	if *active == nil || operationID == "" {
+		// A cancel racing with a terminal event is stale; the operation is
+		// already finished, so keep the stream usable.
+		return nil
+	}
+	if (*active).id != operationID {
+		return nil
+	}
+	(*active).cancel()
+	return nil
+}
+
+func (s *sessionRuntimeProxy) renewSessionOperationLease(ctx context.Context, route sessionRoute) error {
+	identity, err := session.IdentityForRun(route.run)
 	if err != nil {
-		return status.Error(codes.InvalidArgument, err.Error())
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	// Revalidate the assignment on every heartbeat.
+	if _, err := s.sessionRun(ctx, identity); err != nil {
+		return err
+	}
+	s.operationQueue.RenewLease(string(route.run.UID), time.Now())
+	stream, err := s.runtimeStreams.Ensure(route.run)
+	if err != nil {
+		return err
+	}
+	return stream.Heartbeat()
+}
+
+// runSessionOperation executes one submitted operation and emits its ordered
+// events. The caller has already admitted it to the per-connection state.
+func (s *sessionRuntimeProxy) runSessionOperation(
+	ctx context.Context,
+	route sessionRoute,
+	request *pb.SessionOperationRequest,
+	send func(*pb.SessionOperationEvent) error,
+	finish func(),
+) {
+	operationID := request.GetIdempotencyKey()
+	sendAndFinish := func(event *pb.SessionOperationEvent) error {
+		if event.GetOperationId() == "" {
+			event.OperationId = operationID
+		}
+		if err := send(event); err != nil {
+			return err
+		}
+		if event.GetCompleted() != nil || event.GetFailed() != nil {
+			finish()
+		}
+		return nil
+	}
+	if request.GetOperation() == nil {
+		// An attach request carries only the idempotency key and cursor. It
+		// never reaches the Runtime Server and never re-executes the operation.
+		if err := s.attachSessionOperation(ctx, route.run, operationID, request.GetAfterSequence(), sendAndFinish); err != nil {
+			_ = sendAndFinish(sessionOperationFailure(request.GetAfterSequence()+1, err))
+		}
+		return
+	}
+	digest, err := sessionOperationRequestDigest(request)
+	if err != nil {
+		_ = sendAndFinish(sessionOperationFailure(1, status.Error(codes.InvalidArgument, err.Error())))
+		return
 	}
 	persistenceCtx, cancelPersistence := sessionOperationPersistenceContext()
 	_, created, err := s.operationStore.Begin(persistenceCtx, route.run, operationID, digest)
 	cancelPersistence()
 	if err != nil {
-		return err
+		_ = sendAndFinish(sessionOperationFailure(1, err))
+		return
 	}
 	if !created {
-		return s.resumeSessionOperation(route.ctx, route.run, operationID, req.GetResumeAfterSequence(), server)
+		if err := s.attachSessionOperation(ctx, route.run, operationID, request.GetAfterSequence(), sendAndFinish); err != nil {
+			_ = sendAndFinish(sessionOperationFailure(request.GetAfterSequence()+1, err))
+		}
+		return
 	}
+
 	sequence := int64(0)
-	admitted := false
+	accepted := false
 	started := time.Now()
 	var streamedStdout, streamedStderr []byte
 	var completed *pb.SessionOperationResult
+	var failure *pb.SessionOperationFailure
 	persistAndSend := func(event *pb.SessionOperationEvent) error {
+		event.OperationId = operationID
 		persistenceCtx, cancelPersistence := sessionOperationPersistenceContext()
 		err := s.operationStore.Append(persistenceCtx, route.run, operationID, event)
 		cancelPersistence()
 		if err != nil {
 			return err
 		}
-		return server.Send(event)
+		return sendAndFinish(event)
 	}
-	_, operationErr := s.operations.ExecuteWithAdmission(route.ctx, route.run, func() error {
+	_, operationErr := s.operationQueue.ExecuteWithAdmission(ctx, route.run, func() error {
 		sequence++
 		if err := persistAndSend(sessionOperationAccepted(sequence, operationID)); err != nil {
 			return err
 		}
-		admitted = true
+		accepted = true
 		return nil
 	}, func(operationCtx context.Context) (*pb.SessionOperationResult, error) {
-		stream, err := route.client.StreamSessionOperation(operationCtx, req)
+		stream, err := s.runtimeStreams.Ensure(route.run)
 		if err != nil {
 			return nil, err
 		}
-		return nil, forwardSessionOperationEvents(stream, &sequence, persistAndSend, func(output *pb.SessionOperationOutput) {
-			switch output.GetStream() {
-			case pb.SessionOperationOutputStream_SESSION_OPERATION_OUTPUT_STREAM_STDOUT:
-				streamedStdout = append(streamedStdout, output.GetData()...)
-			case pb.SessionOperationOutputStream_SESSION_OPERATION_OUTPUT_STREAM_STDERR:
-				streamedStderr = append(streamedStderr, output.GetData()...)
-			}
-		}, func(response *pb.SessionOperationResult) {
-			// Runtime Servers stream command output so the terminal event remains
-			// small enough for the durable operation journal. Keep a private copy
-			// for the structured runtimed log projection instead of changing the
-			// event persisted for clients.
-			completed = proto.Clone(response).(*pb.SessionOperationResult)
-			if command := completed.GetCommand(); command != nil {
-				if len(streamedStdout) > 0 {
-					command.Stdout = streamedStdout
-				}
-				if len(streamedStderr) > 0 {
-					command.Stderr = streamedStderr
-				}
-			}
-		})
-	})
-	s.emitSessionOperationLog(route.run, req, completed, operationErr, time.Since(started))
-	if operationErr == nil {
-		return nil
-	}
-	if !admitted {
-		return operationErr
-	}
-	sequence++
-	return persistAndSend(sessionOperationFailure(sequence, operationErr))
-}
-
-func forwardSessionOperationEvents(
-	stream pb.SessionRuntime_StreamSessionOperationClient,
-	sequence *int64,
-	send func(*pb.SessionOperationEvent) error,
-	onOutput func(*pb.SessionOperationOutput),
-	onCompleted func(*pb.SessionOperationResult),
-) error {
-	if send == nil {
-		return status.Error(codes.FailedPrecondition, "session operation event sender is not configured")
-	}
-	terminal := false
-	forwardedSequence := int64(0)
-	for {
-		event, err := stream.Recv()
-		if err == io.EOF {
-			if terminal {
-				return nil
-			}
-			return status.Error(codes.Internal, "Runtime Server stream ended without a terminal event")
-		}
-		if err != nil {
-			return err
-		}
-		if event.GetEvent() == nil {
-			return status.Error(codes.InvalidArgument, "Runtime Server emitted an event without a payload")
-		}
-		if terminal {
-			return status.Error(codes.InvalidArgument, "Runtime Server emitted an event after completion")
-		}
-		if sequence == nil {
-			if event.GetSequence() != forwardedSequence+1 {
-				return status.Error(codes.InvalidArgument, "owner runtimed emitted a non-contiguous event sequence")
-			}
-			forwardedSequence = event.GetSequence()
-			if err := send(event); err != nil {
+		result, streamFailure, err := stream.Submit(operationCtx, request, func(event *pb.SessionOperationEvent) error {
+			if err := validateRuntimeSessionOperationEvent(event); err != nil {
 				return err
 			}
-			terminal = event.GetCompleted() != nil || event.GetFailed() != nil
-			continue
+			sequence++
+			event.Sequence = sequence
+			event.OperationId = operationID
+			switch {
+			case event.GetCompleted() != nil:
+				// Keep a private log projection with streamed output attached;
+				// the persisted terminal event stays small.
+				completed = proto.Clone(event.GetCompleted()).(*pb.SessionOperationResult)
+				if command := completed.GetCommand(); command != nil {
+					if len(streamedStdout) > 0 {
+						command.Stdout = streamedStdout
+					}
+					if len(streamedStderr) > 0 {
+						command.Stderr = streamedStderr
+					}
+				}
+			case event.GetFailed() != nil:
+				failure = event.GetFailed()
+			case event.GetOutput() != nil:
+				switch event.GetOutput().GetStream() {
+				case pb.SessionOperationOutputStream_SESSION_OPERATION_OUTPUT_STREAM_STDOUT:
+					streamedStdout = append(streamedStdout, event.GetOutput().GetData()...)
+				case pb.SessionOperationOutputStream_SESSION_OPERATION_OUTPUT_STREAM_STDERR:
+					streamedStderr = append(streamedStderr, event.GetOutput().GetData()...)
+				}
+			}
+			return persistAndSend(event)
+		})
+		if err != nil {
+			return nil, err
 		}
-		if err := validateRuntimeSessionOperationEvent(event); err != nil {
-			return err
+		if streamFailure != nil {
+			return nil, status.Error(codes.Code(streamFailure.GetCode()), streamFailure.GetMessage())
 		}
-		if event.GetAccepted() != nil || event.GetFailed() != nil {
-			return status.Error(codes.InvalidArgument, "Runtime Server emitted an owner-only Session event")
-		}
-		(*sequence)++
-		event.Sequence = *sequence
-		if err := send(event); err != nil {
-			return err
-		}
-		if output := event.GetOutput(); output != nil && onOutput != nil {
-			onOutput(output)
-		}
-		if response := event.GetCompleted(); response != nil && onCompleted != nil {
-			onCompleted(response)
-		}
-		terminal = event.GetCompleted() != nil
+		return result, nil
+	})
+
+	logErr := operationErr
+	if failure != nil {
+		logErr = status.Error(codes.Code(failure.GetCode()), failure.GetMessage())
 	}
+	s.emitSessionOperationLog(route.run, request, completed, logErr, time.Since(started))
+	if operationErr == nil || completed != nil || failure != nil {
+		return
+	}
+	if !accepted {
+		_ = persistAndSend(sessionOperationFailure(1, operationErr))
+		return
+	}
+	sequence++
+	_ = persistAndSend(sessionOperationFailure(sequence, operationErr))
 }
 
-func (s *sessionRuntimeProxy) resumeSessionOperation(
+// attachSessionOperation attaches to an existing operation's event journal,
+// replays retained events after the cursor, and then follows live events. It
+// never submits to the Runtime Server and never re-executes the operation.
+func (s *sessionRuntimeProxy) attachSessionOperation(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	operationID string,
 	afterSequence int64,
-	server pb.SessionRuntime_StreamSessionOperationServer,
+	send func(*pb.SessionOperationEvent) error,
 ) error {
 	if afterSequence < 0 {
 		return status.Error(codes.InvalidArgument, "session operation cursor cannot be negative")
@@ -307,7 +550,8 @@ func (s *sessionRuntimeProxy) resumeSessionOperation(
 	}
 	defer cancel()
 	for _, event := range events {
-		if err := server.Send(event); err != nil {
+		event.OperationId = operationID
+		if err := send(event); err != nil {
 			return err
 		}
 	}
@@ -319,16 +563,40 @@ func (s *sessionRuntimeProxy) resumeSessionOperation(
 			if !ok {
 				return nil
 			}
-			if err := server.Send(event); err != nil {
+			event.OperationId = operationID
+			if err := send(event); err != nil {
 				return err
 			}
 		}
 	}
 }
 
+func sessionOperationRequestDigest(request *pb.SessionOperationRequest) (string, error) {
+	if request == nil || request.GetOperation() == nil {
+		return "", errors.New("session operation payload is required")
+	}
+	clone := proto.Clone(request).(*pb.SessionOperationRequest)
+	clone.Identity = nil
+	clone.IdempotencyKey = ""
+	clone.AfterSequence = 0
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
+	if err != nil {
+		return "", fmt.Errorf("marshal session operation for idempotency: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func sessionOperationPersistenceContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
 func validateRuntimeSessionOperationEvent(event *pb.SessionOperationEvent) error {
 	if proto.Size(event) > maxSessionOperationEventBytes {
 		return status.Error(codes.ResourceExhausted, "Runtime Server Session event exceeds the size limit")
+	}
+	if event.GetOpened() != nil || event.GetAccepted() != nil {
+		return status.Error(codes.InvalidArgument, "Runtime Server emitted an owner-only Session event")
 	}
 	if event.GetOutput() != nil {
 		stream := event.GetOutput().GetStream()
@@ -344,8 +612,9 @@ func validateRuntimeSessionOperationEvent(event *pb.SessionOperationEvent) error
 
 func sessionOperationAccepted(sequence int64, operationID string) *pb.SessionOperationEvent {
 	return &pb.SessionOperationEvent{
-		Sequence: sequence,
-		Event:    &pb.SessionOperationEvent_Accepted{Accepted: &pb.SessionOperationAccepted{OperationId: operationID}},
+		Sequence:    sequence,
+		OperationId: operationID,
+		Event:       &pb.SessionOperationEvent_Accepted{Accepted: &pb.SessionOperationAccepted{OperationId: operationID}},
 	}
 }
 

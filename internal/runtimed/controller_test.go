@@ -30,6 +30,7 @@ import (
 	runretry "github.com/kruntimes/kruntimes/internal/retry"
 	"github.com/kruntimes/kruntimes/internal/runstatus"
 	rlegpkg "github.com/kruntimes/kruntimes/internal/runtimed/rleg"
+	runtimesession "github.com/kruntimes/kruntimes/internal/runtimed/session"
 	"github.com/kruntimes/kruntimes/internal/toolcache"
 )
 
@@ -1327,11 +1328,12 @@ func TestSessionRunBecomesReadyFromReconciledRuntimeStatus(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	sessionClient := &fakeSessionRuntimeClient{status: &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_READY}}
 	c := &Controller{
-		Client:            k8sClient,
-		PodName:           "runtime-pod",
-		sessionCli:        sessionClient,
-		ArtifactStore:     &fakeArtifactStore{},
-		ArtifactStoreSpec: artifactTestStoreSpec(),
+		Client:                k8sClient,
+		PodName:               "runtime-pod",
+		sessionCli:            sessionClient,
+		ArtifactStore:         &fakeArtifactStore{},
+		ArtifactStoreSpec:     artifactTestStoreSpec(),
+		SessionOperationQueue: runtimesession.NewOperationQueue(0, 0),
 	}
 	ar := newActiveRun(run, time.Now())
 	c.activeRuns.Store(string(run.UID), ar)
@@ -1382,10 +1384,11 @@ func TestSessionRegistrationAsyncDoesNotUpdateRunStatus(t *testing.T) {
 		registerCalled: make(chan struct{}),
 	}
 	c := &Controller{
-		Client:     k8sClient,
-		PodName:    "runtime-pod",
-		sessionCli: sessionClient,
-		rlegCh:     make(chan event.GenericEvent, 1),
+		Client:                k8sClient,
+		PodName:               "runtime-pod",
+		sessionCli:            sessionClient,
+		rlegCh:                make(chan event.GenericEvent, 1),
+		SessionOperationQueue: runtimesession.NewOperationQueue(0, 0),
 	}
 	ar := newActiveRun(run, time.Now())
 	c.activeRuns.Store(string(run.UID), ar)
@@ -1753,12 +1756,13 @@ func TestDeletingSessionClosesBeforeRemovingFinalizer(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: runtimesession.NewOperationQueue(0, 0)}
 	ar := newActiveRun(run, time.Now())
 	c.activeRuns.Store(string(run.UID), ar)
 
 	if _, err := c.reconcileDeletingRegistration(t.Context(), run); err != nil {
 		t.Fatalf("reconcileDeletingRegistration: %v", err)
+
 	}
 	if len(sessionClient.closeRequests) != 1 || sessionClient.closeRequests[0].GetIdentity().GetRunUid() != string(run.UID) {
 		t.Fatalf("CloseSession requests = %#v, want one for the deleting Session", sessionClient.closeRequests)
@@ -1925,7 +1929,7 @@ func TestShutdownDrainReleasesRegistrationsAndFinalizers(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(function, session, nonOwner).Build()
 	functionClient := &fakeFunctionRuntimeClient{}
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", functionCli: functionClient, sessionCli: sessionClient}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", functionCli: functionClient, sessionCli: sessionClient, SessionOperationQueue: runtimesession.NewOperationQueue(0, 0)}
 	functionActive := newActiveRun(function, time.Now())
 	functionActive.finishFunctionRegistration(&pb.FunctionRegistration{RunUid: string(function.UID), RegistrationId: "function-registration"}, nil)
 	c.activeRuns.Store(string(function.UID), functionActive)
@@ -1935,6 +1939,7 @@ func TestShutdownDrainReleasesRegistrationsAndFinalizers(t *testing.T) {
 
 	if len(functionClient.unregisterRequests) != 1 || functionClient.unregisterRequests[0].GetRegistration().GetRegistrationId() != "function-registration" {
 		t.Fatalf("UnregisterFunction requests = %#v, want the active function registration", functionClient.unregisterRequests)
+
 	}
 	if len(sessionClient.closeRequests) != 1 || sessionClient.closeRequests[0].GetIdentity().GetRunUid() != string(session.UID) {
 		t.Fatalf("CloseSession requests = %#v, want the active session", sessionClient.closeRequests)
@@ -2014,8 +2019,9 @@ func TestApplySessionReadyUsesCachedRun(t *testing.T) {
 	stale := run.DeepCopy()
 	stale.Status.Phase = v1alpha1.RunScheduled
 	c := &Controller{
-		Client:  staleRunGetClient{Client: directReader, stale: stale},
-		PodName: "runtime-pod",
+		Client:                staleRunGetClient{Client: directReader, stale: stale},
+		PodName:               "runtime-pod",
+		SessionOperationQueue: runtimesession.NewOperationQueue(0, 0),
 	}
 	var cached v1alpha1.Run
 	if err := directReader.Get(t.Context(), client.ObjectKeyFromObject(run), &cached); err != nil {
@@ -2058,11 +2064,12 @@ func TestReadySessionCancellationClosesRuntimeSession(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: runtimesession.NewOperationQueue(0, 0)}
 	c.activeRuns.Store(string(run.UID), newActiveRun(run, time.Now()))
 
 	if _, err := c.reconcileReady(t.Context(), run); err != nil {
 		t.Fatalf("reconcileReady: %v", err)
+
 	}
 	if len(sessionClient.closeRequests) != 1 {
 		t.Fatalf("CloseSession requests = %d, want 1", len(sessionClient.closeRequests))
@@ -2098,12 +2105,13 @@ func TestReadySessionCancellationWaitsForRuntimeSessionClose(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	sessionClient := &fakeSessionRuntimeClient{closeErr: status.Error(codes.Unavailable, "runtime unavailable")}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: runtimesession.NewOperationQueue(0, 0)}
 	c.activeRuns.Store(string(run.UID), newActiveRun(run, time.Now()))
 
 	result, err := c.reconcileReady(t.Context(), run)
 	if err != nil {
 		t.Fatalf("reconcileReady: %v", err)
+
 	}
 	if result.RequeueAfter != time.Second {
 		t.Fatalf("RequeueAfter = %s, want 1s", result.RequeueAfter)
@@ -2157,12 +2165,12 @@ func TestReadySessionDrainFinalizesAfterAcceptedOperations(t *testing.T) {
 		},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
-	operations := NewSessionOperationQueue(1, time.Minute)
+	operations := runtimesession.NewOperationQueue(1, time.Minute)
 	if err := operations.Ensure(run, time.Now()); err != nil {
 		t.Fatalf("ensure Session operation queue: %v", err)
 	}
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperations: operations}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: operations}
 	c.activeRuns.Store(string(run.UID), newActiveRun(run, time.Now()))
 
 	if _, err := c.reconcileReady(t.Context(), run); err != nil {
@@ -2384,11 +2392,12 @@ func newFinalizingSessionForArtifactTest(t *testing.T, store *fakeArtifactStore)
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	sessionClient := &fakeSessionRuntimeClient{}
 	c := &Controller{
-		Client:            k8sClient,
-		PodName:           "runtime-pod",
-		sessionCli:        sessionClient,
-		ArtifactStore:     store,
-		ArtifactStoreSpec: artifactTestStoreSpec(),
+		Client:                k8sClient,
+		PodName:               "runtime-pod",
+		sessionCli:            sessionClient,
+		ArtifactStore:         store,
+		ArtifactStoreSpec:     artifactTestStoreSpec(),
+		SessionOperationQueue: runtimesession.NewOperationQueue(0, 0),
 	}
 	ar := newActiveRun(run, time.Now())
 	c.activeRuns.Store(string(run.UID), ar)
@@ -2417,12 +2426,13 @@ func TestFinalizingSessionClosesRuntimeSession(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: runtimesession.NewOperationQueue(0, 0)}
 	ar := newActiveRun(run, time.Now())
 	c.activeRuns.Store(string(run.UID), ar)
 
 	if err := c.ensureActiveSessionClosed(t.Context(), ar); err != nil {
 		t.Fatalf("ensureActiveSessionClosed: %v", err)
+
 	}
 	if len(sessionClient.closeRequests) != 1 {
 		t.Fatalf("CloseSession requests = %d, want 1", len(sessionClient.closeRequests))
@@ -2455,12 +2465,12 @@ func TestReadySessionLeaseExpiryClosesRuntimeSession(t *testing.T) {
 		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunReady, AssignedPod: "runtime-pod", AssignedPodUID: "runtime-pod-uid", StartTime: &metav1.Time{Time: time.Now()}},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
-	operations := NewSessionOperationQueue(0, 0)
+	operations := runtimesession.NewOperationQueue(0, 0)
 	if err := operations.Ensure(run, time.Now().Add(-2*time.Second)); err != nil {
 		t.Fatalf("start lease tracking: %v", err)
 	}
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperations: operations}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: operations}
 	c.activeRuns.Store(string(run.UID), newActiveRun(run, time.Now()))
 
 	if _, err := c.reconcileReady(t.Context(), run); err != nil {
@@ -2495,12 +2505,12 @@ func TestReadySessionTotalTimeoutExpiresWithoutLease(t *testing.T) {
 		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunReady, AssignedPod: "runtime-pod", AssignedPodUID: "runtime-pod-uid", StartTime: &metav1.Time{Time: time.Now().Add(-2 * time.Second)}},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
-	operations := NewSessionOperationQueue(0, 0)
+	operations := runtimesession.NewOperationQueue(0, 0)
 	if err := operations.Ensure(run, time.Now()); err != nil {
 		t.Fatalf("start session tracking: %v", err)
 	}
 	sessionClient := &fakeSessionRuntimeClient{}
-	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperations: operations}
+	c := &Controller{Client: k8sClient, PodName: "runtime-pod", sessionCli: sessionClient, SessionOperationQueue: operations}
 	c.activeRuns.Store(string(run.UID), c.buildActiveRun(run))
 
 	if _, err := c.reconcileReady(t.Context(), run); err != nil {
@@ -2539,9 +2549,10 @@ func TestReadySessionRecoveryFailsWhenRuntimeSessionIsNotReady(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	c := &Controller{
-		Client:     k8sClient,
-		PodName:    "runtime-pod",
-		sessionCli: &fakeSessionRuntimeClient{status: &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_CLOSED}},
+		Client:                k8sClient,
+		PodName:               "runtime-pod",
+		sessionCli:            &fakeSessionRuntimeClient{status: &pb.SessionStatus{State: pb.SessionState_SESSION_STATE_CLOSED}},
+		SessionOperationQueue: runtimesession.NewOperationQueue(0, 0),
 	}
 
 	if _, err := c.reconcileReady(t.Context(), run); err != nil {

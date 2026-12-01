@@ -49,13 +49,16 @@ type RuntimeReconciler struct {
 	Log    logr.Logger
 	Scheme *runtime.Scheme
 
-	DefaultDaemonImage            string
-	RuntimedServiceAccountName    string
-	RunExtensionAPINamespace      string
-	RunExtensionAPISelectorLabels map[string]string
-	SessionMaxQueueSize           int
-	SessionMaxOperationTimeout    time.Duration
-	SessionCloseTimeout           time.Duration
+	DefaultDaemonImage              string
+	RuntimedServiceAccountName      string
+	RunExtensionAPINamespace        string
+	RunExtensionAPISelectorLabels   map[string]string
+	SessionMaxQueueSize             int
+	SessionMaxOperationTimeout      time.Duration
+	SessionCloseTimeout             time.Duration
+	SessionJournalTerminalTTL       time.Duration
+	SessionJournalMaxTerminalPerRun int
+	SessionJournalGCInterval        time.Duration
 }
 
 // +kubebuilder:rbac:groups=kruntimes.io,resources=runtimes,verbs=get;list;watch;update;patch
@@ -321,6 +324,15 @@ func (r *RuntimeReconciler) buildDeployment(rt *v1alpha1.Runtime) *appsv1.Deploy
 	}
 	if r.SessionCloseTimeout > 0 {
 		daemonContainer.Args = append(daemonContainer.Args, fmt.Sprintf("--session-close-timeout=%s", r.SessionCloseTimeout))
+	}
+	if r.SessionJournalTerminalTTL > 0 {
+		daemonContainer.Args = append(daemonContainer.Args, fmt.Sprintf("--session-journal-terminal-ttl=%s", r.SessionJournalTerminalTTL))
+	}
+	if r.SessionJournalMaxTerminalPerRun > 0 {
+		daemonContainer.Args = append(daemonContainer.Args, fmt.Sprintf("--session-journal-max-terminal-per-run=%d", r.SessionJournalMaxTerminalPerRun))
+	}
+	if r.SessionJournalGCInterval > 0 {
+		daemonContainer.Args = append(daemonContainer.Args, fmt.Sprintf("--session-journal-gc-interval=%s", r.SessionJournalGCInterval))
 	}
 	if runsCapacity > 0 {
 		daemonContainer.Args = append(daemonContainer.Args, fmt.Sprintf("--workers=%d", runsCapacity))

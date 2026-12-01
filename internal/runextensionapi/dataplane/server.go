@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/kruntimes/kruntimes/api/runextensionapi"
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
 )
@@ -152,7 +153,7 @@ func (s *Server) ServeFunction(w http.ResponseWriter, r *http.Request, run *v1al
 		s.writeGatewayError(w, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, functionInvokeResponse{InvocationID: response.GetInvocationId(), Output: response.GetOutput(), ContentType: response.GetContentType(), Outputs: response.GetOutputs()})
+	s.writeJSON(w, http.StatusOK, runextensionapi.FunctionInvocationResult{InvocationID: response.GetInvocationId(), Output: response.GetOutput(), ContentType: response.GetContentType(), Outputs: response.GetOutputs()})
 }
 
 // ServeSessionFiles serves one bounded, paginated page of a Session Run's
@@ -180,134 +181,155 @@ func (s *Server) ServeSessionFile(w http.ResponseWriter, r *http.Request, run *v
 }
 
 // streamOperationWebSocket upgrades one authorized request to a persistent
-// Session connection. It serializes send frames and accepts cancellation only
-// for the active operation.
+// Session connection. It opens one duplex Runtime stream per connection and
+// forwards send, cancel, and heartbeat frames over it.
 func (s *Server) streamOperationWebSocket(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run) {
 	connection, err := sessionOperationWebSocketUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer connection.Close()
+	defer func() { _ = connection.Close() }()
 	connection.SetReadLimit(s.maxRequestBodyBytes())
-	if err := s.touchSession(r.Context(), run); err != nil {
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	client, closer, err := s.runtimeClient(ctx, run)
+	if err != nil {
 		s.writeWebSocketError(connection, err)
 		return
 	}
+	// A gRPC ClientConn may wait for transport teardown in Close. Run it off the
+	// WebSocket path so a closed connection never delays another request.
+	defer func() { go func() { _ = closer.Close() }() }()
+
+	stream, err := client.StreamSessionOperation(ctx)
+	if err != nil {
+		s.writeWebSocketError(connection, err)
+		return
+	}
+	if err := stream.Send(sessionStreamOpenInput(sessionIdentity(run))); err != nil {
+		s.writeWebSocketError(connection, err)
+		return
+	}
+	opened, err := stream.Recv()
+	if err != nil {
+		s.writeWebSocketError(connection, err)
+		return
+	}
+	if opened.GetOpened() == nil {
+		s.writeWebSocketError(connection, errors.New("Session Runtime did not confirm the operation stream"))
+		return
+	}
+
 	done := make(chan struct{})
 	defer close(done)
 	frames := readSessionConnectionFrames(connection, done)
-	for frame := range frames {
-		if frame.err != nil {
-			s.closeWebSocket(connection, websocket.ClosePolicyViolation, "valid Session frame is required")
-			return
-		}
-		if frame.message.Type == sessionConnectionMessageHeartbeat {
-			if err := s.touchSession(r.Context(), run); err != nil {
-				s.writeWebSocketError(connection, err)
-				return
-			}
-			continue
-		}
-		if frame.message.Type == sessionConnectionMessageCancel {
-			s.writeWebSocketError(connection, errors.New("no active Session operation to cancel"))
-			continue
-		}
-		if frame.message.Type != sessionConnectionMessageSend || !s.streamSessionConnectionOperation(r.Context(), connection, frames, run, frame.message) {
-			return
-		}
-	}
-}
-
-func (s *Server) streamSessionConnectionOperation(parent context.Context, connection *websocket.Conn, frames <-chan sessionConnectionFrame, run *v1alpha1.Run, message sessionConnectionMessage) bool {
-	operation, err := s.websocketOperation(message.Operation)
-	if err != nil {
-		s.closeWebSocket(connection, websocket.ClosePolicyViolation, err.Error())
-		return false
-	}
-	operationID, err := sessionOperationID(message.IdempotencyKey)
-	if err != nil {
-		s.closeWebSocket(connection, websocket.ClosePolicyViolation, err.Error())
-		return false
-	}
-	ctx, cancel := context.WithCancel(parent)
-	client, closer, err := s.runtimeClient(ctx, run)
-	if err != nil {
-		cancel()
-		s.writeWebSocketError(connection, err)
-		return true
-	}
-	// Stop the stream receiver before closing its ClientConn. Closing a gRPC
-	// connection with a still-active Recv can wait for transport teardown and
-	// delay the next operation on this persistent WebSocket.
-	defer func() {
-		cancel()
-		// A gRPC ClientConn may wait for transport teardown in Close. The next
-		// operation on this persistent WebSocket must not wait behind that work.
-		go func() { _ = closer.Close() }()
-	}()
-	operation.Identity, operation.IdempotencyKey = sessionIdentity(run), operationID
-	stream, err := client.StreamSessionOperation(ctx, operation)
-	if err != nil {
-		s.writeWebSocketError(connection, err)
-		return true
-	}
-	events := receiveSessionOperationEvents(ctx, stream)
+	results := receiveSessionOperationEvents(ctx, stream)
+	activeID := ""
 	for {
 		select {
-		case frame, ok := <-frames:
-			if !ok || frame.err != nil {
-				s.closeWebSocket(connection, websocket.ClosePolicyViolation, "only cancellation of the active operation is allowed")
-				return false
-			}
-			if frame.message.Type == sessionConnectionMessageHeartbeat {
-				if err := s.touchSession(ctx, run); err != nil {
-					s.writeWebSocketError(connection, err)
-					return true
-				}
-				continue
-			}
-			if frame.message.Type != sessionConnectionMessageCancel || frame.message.OperationID != operationID {
-				s.closeWebSocket(connection, websocket.ClosePolicyViolation, "only cancellation of the active operation is allowed")
-				return false
-			}
-			cancel()
-		case result, ok := <-events:
-			if !ok || result.err == io.EOF {
-				s.writeWebSocketError(connection, errors.New("Runtime Server stream ended without a terminal event"))
-				return true
+		case result, ok := <-results:
+			if !ok {
+				s.writeWebSocketError(connection, errors.New("Session Runtime stream ended"))
+				return
 			}
 			if result.err != nil {
-				s.writeWebSocketError(connection, result.err)
-				return true
+				if result.err == io.EOF {
+					s.writeWebSocketError(connection, errors.New("Session Runtime stream ended without a terminal event"))
+				} else {
+					s.writeWebSocketError(connection, result.err)
+				}
+				return
 			}
 			response, err := newSessionOperationEventResponse(result.event)
 			if err != nil {
 				s.writeWebSocketError(connection, err)
-				return true
+				return
 			}
 			encoded, err := json.Marshal(response)
 			if err != nil || int64(len(encoded)) > s.maxResponseBodyBytes() {
 				s.writeWebSocketError(connection, errors.New("gateway stream event exceeds configured limit"))
-				return true
+				return
 			}
 			if err := connection.WriteMessage(websocket.TextMessage, encoded); err != nil {
-				return false
+				return
 			}
 			if response.Completed != nil || response.Failed != nil {
-				return true
+				activeID = ""
+			}
+		case frame, ok := <-frames:
+			if !ok {
+				return
+			}
+			if frame.err != nil {
+				s.closeWebSocket(connection, websocket.ClosePolicyViolation, "valid Session frame is required")
+				return
+			}
+			switch frame.message.Type {
+			case runextensionapi.SessionFrameTypeHeartbeat:
+				if err := stream.Send(sessionStreamHeartbeatInput()); err != nil {
+					s.writeWebSocketError(connection, err)
+					return
+				}
+			case runextensionapi.SessionFrameTypeCancel:
+				if activeID == "" {
+					s.writeWebSocketError(connection, errors.New("no active Session operation to cancel"))
+					continue
+				}
+				if frame.message.OperationID != activeID {
+					s.closeWebSocket(connection, websocket.ClosePolicyViolation, "only cancellation of the active operation is allowed")
+					return
+				}
+				if err := stream.Send(sessionStreamCancelInput(activeID)); err != nil {
+					s.writeWebSocketError(connection, err)
+					return
+				}
+			case runextensionapi.SessionFrameTypeSend:
+				if activeID != "" {
+					s.closeWebSocket(connection, websocket.ClosePolicyViolation, "only one Session operation may be active")
+					return
+				}
+				operation, err := s.websocketOperation(frame.message.Operation)
+				if err != nil {
+					s.closeWebSocket(connection, websocket.ClosePolicyViolation, err.Error())
+					return
+				}
+				operationID, err := sessionOperationID(frame.message.IdempotencyKey)
+				if err != nil {
+					s.closeWebSocket(connection, websocket.ClosePolicyViolation, err.Error())
+					return
+				}
+				operation.Identity, operation.IdempotencyKey = sessionIdentity(run), operationID
+				if err := stream.Send(sessionStreamSubmitInput(operation)); err != nil {
+					s.writeWebSocketError(connection, err)
+					return
+				}
+				activeID = operationID
 			}
 		}
 	}
 }
 
-func (s *Server) touchSession(ctx context.Context, run *v1alpha1.Run) error {
-	client, closer, err := s.runtimeClient(ctx, run)
-	if err != nil {
-		return err
-	}
-	defer closer.Close()
-	_, err = client.RenewSessionLease(ctx, &pb.RenewSessionLeaseRequest{Identity: sessionIdentity(run)})
-	return err
+func sessionStreamOpenInput(identity *pb.SessionIdentity) *pb.SessionOperationInput {
+	return &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{
+		Open: &pb.SessionOperationOpen{Identity: identity},
+	}}
+}
+
+func sessionStreamSubmitInput(request *pb.SessionOperationRequest) *pb.SessionOperationInput {
+	return &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Submit{Submit: request}}
+}
+
+func sessionStreamCancelInput(operationID string) *pb.SessionOperationInput {
+	return &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Cancel{
+		Cancel: &pb.SessionOperationCancel{OperationId: operationID},
+	}}
+}
+
+func sessionStreamHeartbeatInput() *pb.SessionOperationInput {
+	return &pb.SessionOperationInput{Input: &pb.SessionOperationInput_Heartbeat{
+		Heartbeat: &pb.SessionOperationHeartbeat{},
+	}}
 }
 
 var sessionOperationWebSocketUpgrader = websocket.Upgrader{
@@ -325,20 +347,65 @@ func sameOriginWebSocketRequest(r *http.Request) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host == r.Host
 }
 
-func (s *Server) websocketOperation(payload []byte) (*pb.SessionOperationRequest, error) {
-	if int64(len(payload)) > s.maxRequestBodyBytes() {
+func (s *Server) websocketOperation(operation *runextensionapi.Operation) (*pb.SessionOperationRequest, error) {
+	if operation == nil {
+		return nil, errors.New("session operation is required")
+	}
+	encoded, err := json.Marshal(operation)
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	if int64(len(encoded)) > s.maxRequestBodyBytes() {
 		return nil, errRequestBodyTooLarge
 	}
-	var request executeOperationRequest
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		return nil, fmt.Errorf("decode request: %w", err)
+	return sessionOperationRequest(operation)
+}
+
+func sessionOperationRequest(operation *runextensionapi.Operation) (*pb.SessionOperationRequest, error) {
+	count := 0
+	if operation.Command != nil {
+		count++
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("request must contain one JSON value")
+	if operation.WriteFile != nil {
+		count++
 	}
-	return request.protobuf()
+	if operation.CreateDirectory != nil {
+		count++
+	}
+	if operation.DeleteFile != nil {
+		count++
+	}
+	if operation.RenameFile != nil {
+		count++
+	}
+	if count != 1 {
+		return nil, errors.New("exactly one session operation is required")
+	}
+	if command := operation.Command; command != nil {
+		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_Command{Command: &pb.SessionCommand{
+			Argv: command.Argv, Shell: command.Shell, WorkingDirectory: command.WorkingDirectory,
+			Env: command.Env, Stdin: command.Stdin, TimeoutMillis: command.TimeoutMillis,
+		}}}, nil
+	}
+	if write := operation.WriteFile; write != nil {
+		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_WriteFile{WriteFile: &pb.SessionFileWrite{
+			Path: write.Path, Contents: write.Contents, CreateParents: write.CreateParents,
+		}}}, nil
+	}
+	if create := operation.CreateDirectory; create != nil {
+		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_CreateDirectory{CreateDirectory: &pb.SessionDirectoryCreate{
+			Path: create.Path,
+		}}}, nil
+	}
+	if delete := operation.DeleteFile; delete != nil {
+		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_DeleteFile{DeleteFile: &pb.SessionFileDelete{
+			Path: delete.Path, Recursive: delete.Recursive,
+		}}}, nil
+	}
+	rename := operation.RenameFile
+	return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_RenameFile{RenameFile: &pb.SessionFileRename{
+		SourcePath: rename.SourcePath, DestinationPath: rename.DestinationPath, Overwrite: rename.Overwrite,
+	}}}, nil
 }
 
 func (s *Server) writeWebSocketError(connection *websocket.Conn, err error) {
@@ -391,14 +458,11 @@ func (s *Server) listSessionFiles(w http.ResponseWriter, r *http.Request, run *v
 		s.writeGatewayError(w, err)
 		return
 	}
-	entries := make([]sessionFileInfoResponse, 0, len(response.GetEntries()))
+	entries := make([]runextensionapi.SessionFileInfo, 0, len(response.GetEntries()))
 	for _, entry := range response.GetEntries() {
-		entries = append(entries, sessionFileInfoResponse{Path: entry.GetPath(), Directory: entry.GetDirectory(), SizeBytes: entry.GetSizeBytes()})
+		entries = append(entries, runextensionapi.SessionFileInfo{Path: entry.GetPath(), Directory: entry.GetDirectory(), SizeBytes: entry.GetSizeBytes()})
 	}
-	s.writeJSON(w, http.StatusOK, struct {
-		Entries       []sessionFileInfoResponse `json:"entries"`
-		NextPageToken string                    `json:"nextPageToken"`
-	}{Entries: entries, NextPageToken: response.GetNextPageToken()})
+	s.writeJSON(w, http.StatusOK, runextensionapi.SessionFilePage{Entries: entries, NextPageToken: response.GetNextPageToken()})
 }
 
 func sessionFileListRequest(query url.Values) (*pb.ListSessionFilesRequest, error) {
@@ -436,10 +500,7 @@ func (s *Server) readSessionFile(w http.ResponseWriter, r *http.Request, run *v1
 		s.writeGatewayError(w, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, struct {
-		Contents  []byte `json:"contents"`
-		Truncated bool   `json:"truncated"`
-	}{Contents: response.GetContents(), Truncated: response.GetTruncated()})
+	s.writeJSON(w, http.StatusOK, runextensionapi.SessionFileContents{Contents: response.GetContents(), Truncated: response.GetTruncated()})
 }
 
 func (s *Server) runtimeClient(ctx context.Context, run *v1alpha1.Run) (pb.SessionRuntimeClient, io.Closer, error) {
@@ -563,146 +624,27 @@ func (s *Server) writeUnboundedError(w http.ResponseWriter, httpStatus int, mess
 	_, _ = w.Write([]byte(fmt.Sprintf("{\"error\":%q}\n", message)))
 }
 
-type executeOperationRequest struct {
-	Command         *sessionCommandRequest         `json:"command,omitempty"`
-	WriteFile       *sessionFileWriteRequest       `json:"writeFile,omitempty"`
-	CreateDirectory *sessionDirectoryCreateRequest `json:"createDirectory,omitempty"`
-	DeleteFile      *sessionFileDeleteRequest      `json:"deleteFile,omitempty"`
-	RenameFile      *sessionFileRenameRequest      `json:"renameFile,omitempty"`
+func newSessionStatusResponse(value *pb.SessionStatus) runextensionapi.SessionStatus {
+	return runextensionapi.SessionStatus{State: value.GetState().String(), LastActivityUnixNano: value.GetLastActivityUnixNano(), FatalError: value.GetFatalError()}
 }
 
-func (r executeOperationRequest) protobuf() (*pb.SessionOperationRequest, error) {
-	count := 0
-	if r.Command != nil {
-		count++
-	}
-	if r.WriteFile != nil {
-		count++
-	}
-	if r.CreateDirectory != nil {
-		count++
-	}
-	if r.DeleteFile != nil {
-		count++
-	}
-	if r.RenameFile != nil {
-		count++
-	}
-	if count != 1 {
-		return nil, errors.New("exactly one session operation is required")
-	}
-	if r.Command != nil {
-		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_Command{Command: &pb.SessionCommand{Argv: r.Command.Argv, Shell: r.Command.Shell, WorkingDirectory: r.Command.WorkingDirectory, Env: r.Command.Env, Stdin: r.Command.Stdin, TimeoutMillis: r.Command.TimeoutMillis}}}, nil
-	}
-	if r.WriteFile != nil {
-		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_WriteFile{WriteFile: &pb.SessionFileWrite{Path: r.WriteFile.Path, Contents: r.WriteFile.Contents, CreateParents: r.WriteFile.CreateParents}}}, nil
-	}
-	if r.CreateDirectory != nil {
-		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_CreateDirectory{CreateDirectory: &pb.SessionDirectoryCreate{Path: r.CreateDirectory.Path}}}, nil
-	}
-	if r.DeleteFile != nil {
-		return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_DeleteFile{DeleteFile: &pb.SessionFileDelete{Path: r.DeleteFile.Path, Recursive: r.DeleteFile.Recursive}}}, nil
-	}
-	return &pb.SessionOperationRequest{Operation: &pb.SessionOperationRequest_RenameFile{RenameFile: &pb.SessionFileRename{SourcePath: r.RenameFile.SourcePath, DestinationPath: r.RenameFile.DestinationPath, Overwrite: r.RenameFile.Overwrite}}}, nil
-}
-
-type sessionCommandRequest struct {
-	Argv             []string          `json:"argv,omitempty"`
-	Shell            string            `json:"shell,omitempty"`
-	WorkingDirectory string            `json:"workingDirectory,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	Stdin            []byte            `json:"stdin,omitempty"`
-	TimeoutMillis    int64             `json:"timeoutMillis,omitempty"`
-}
-type sessionFileWriteRequest struct {
-	Path          string `json:"path"`
-	Contents      []byte `json:"contents"`
-	CreateParents bool   `json:"createParents,omitempty"`
-}
-type sessionDirectoryCreateRequest struct {
-	Path string `json:"path"`
-}
-type sessionFileDeleteRequest struct {
-	Path      string `json:"path"`
-	Recursive bool   `json:"recursive,omitempty"`
-}
-type sessionFileRenameRequest struct {
-	SourcePath      string `json:"sourcePath"`
-	DestinationPath string `json:"destinationPath"`
-	Overwrite       bool   `json:"overwrite,omitempty"`
-}
-
-type sessionStatusResponse struct {
-	State                string `json:"state"`
-	LastActivityUnixNano int64  `json:"lastActivityUnixNano,omitempty"`
-	FatalError           string `json:"fatalError,omitempty"`
-}
-
-func newSessionStatusResponse(value *pb.SessionStatus) sessionStatusResponse {
-	return sessionStatusResponse{State: value.GetState().String(), LastActivityUnixNano: value.GetLastActivityUnixNano(), FatalError: value.GetFatalError()}
-}
-
-type executeOperationResponse struct {
-	Command *sessionCommandResultResponse `json:"command,omitempty"`
-}
-
-func newExecuteOperationResponse(value *pb.SessionOperationResult) executeOperationResponse {
-	if command := value.GetCommand(); command != nil {
-		return executeOperationResponse{Command: &sessionCommandResultResponse{ExitCode: command.GetExitCode(), Stdout: command.GetStdout(), Stderr: command.GetStderr(), TimedOut: command.GetTimedOut()}}
-	}
-	return executeOperationResponse{}
-}
-
-type sessionOperationEventResponse struct {
-	Sequence  int64                             `json:"sequence"`
-	Type      string                            `json:"type"`
-	Accepted  *sessionOperationAcceptedResponse `json:"accepted,omitempty"`
-	Output    *sessionOperationOutputResponse   `json:"output,omitempty"`
-	Progress  *sessionOperationProgressResponse `json:"progress,omitempty"`
-	Completed *executeOperationResponse         `json:"completed,omitempty"`
-	Failed    *sessionOperationFailureResponse  `json:"failed,omitempty"`
-}
-
-type sessionOperationAcceptedResponse struct {
-	OperationID string `json:"operationID"`
-}
-
-type sessionOperationOutputResponse struct {
-	Stream string `json:"stream"`
-	Data   []byte `json:"data,omitempty"`
-}
-
-type sessionOperationProgressResponse struct {
-	Kind        string `json:"kind"`
-	Message     string `json:"message,omitempty"`
-	ToolCallID  string `json:"toolCallID,omitempty"`
-	ToolName    string `json:"toolName,omitempty"`
-	Data        []byte `json:"data,omitempty"`
-	ContentType string `json:"contentType,omitempty"`
-}
-
-type sessionOperationFailureResponse struct {
-	Code    int32  `json:"code"`
-	Message string `json:"message"`
-}
-
-func newSessionOperationEventResponse(value *pb.SessionOperationEvent) (sessionOperationEventResponse, error) {
+func newSessionOperationEventResponse(value *pb.SessionOperationEvent) (runextensionapi.OperationEvent, error) {
 	if value == nil || value.GetEvent() == nil || value.GetSequence() <= 0 {
-		return sessionOperationEventResponse{}, errors.New("Runtime Server emitted an invalid Session event")
+		return runextensionapi.OperationEvent{}, errors.New("Runtime Server emitted an invalid Session event")
 	}
-	response := sessionOperationEventResponse{Sequence: value.GetSequence()}
+	response := runextensionapi.OperationEvent{Sequence: value.GetSequence()}
 	switch {
 	case value.GetAccepted() != nil:
-		response.Type = "accepted"
-		response.Accepted = &sessionOperationAcceptedResponse{OperationID: value.GetAccepted().GetOperationId()}
+		response.Type = runextensionapi.OperationEventTypeAccepted
+		response.Accepted = &runextensionapi.OperationAccepted{OperationID: value.GetAccepted().GetOperationId()}
 	case value.GetOutput() != nil:
 		output := value.GetOutput()
-		response.Type = "output"
-		response.Output = &sessionOperationOutputResponse{Stream: sessionOperationOutputStreamName(output.GetStream()), Data: output.GetData()}
+		response.Type = runextensionapi.OperationEventTypeOutput
+		response.Output = &runextensionapi.OperationOutput{Stream: sessionOperationOutputStreamName(output.GetStream()), Data: output.GetData()}
 	case value.GetProgress() != nil:
 		progress := value.GetProgress()
-		response.Type = "progress"
-		response.Progress = &sessionOperationProgressResponse{
+		response.Type = runextensionapi.OperationEventTypeProgress
+		response.Progress = &runextensionapi.OperationProgress{
 			Kind:        sessionOperationProgressKindName(progress.GetKind()),
 			Message:     progress.GetMessage(),
 			ToolCallID:  progress.GetToolCallId(),
@@ -711,15 +653,23 @@ func newSessionOperationEventResponse(value *pb.SessionOperationEvent) (sessionO
 			ContentType: progress.GetContentType(),
 		}
 	case value.GetCompleted() != nil:
-		response.Type = "completed"
-		completed := newExecuteOperationResponse(value.GetCompleted())
-		response.Completed = &completed
+		response.Type = runextensionapi.OperationEventTypeCompleted
+		completed := &runextensionapi.OperationCompleted{}
+		if command := value.GetCompleted().GetCommand(); command != nil {
+			completed.Command = &runextensionapi.CommandResult{
+				ExitCode: command.GetExitCode(),
+				Stdout:   command.GetStdout(),
+				Stderr:   command.GetStderr(),
+				TimedOut: command.GetTimedOut(),
+			}
+		}
+		response.Completed = completed
 	case value.GetFailed() != nil:
 		failed := value.GetFailed()
-		response.Type = "failed"
-		response.Failed = &sessionOperationFailureResponse{Code: failed.GetCode(), Message: failed.GetMessage()}
+		response.Type = runextensionapi.OperationEventTypeFailed
+		response.Failed = &runextensionapi.OperationFailure{Code: failed.GetCode(), Message: failed.GetMessage()}
 	default:
-		return sessionOperationEventResponse{}, errors.New("Runtime Server emitted an unknown Session event")
+		return runextensionapi.OperationEvent{}, errors.New("Runtime Server emitted an unknown Session event")
 	}
 	return response, nil
 }
@@ -748,22 +698,4 @@ func sessionOperationProgressKindName(kind pb.SessionOperationProgressKind) stri
 	default:
 		return "unspecified"
 	}
-}
-
-type sessionCommandResultResponse struct {
-	ExitCode int32  `json:"exitCode"`
-	Stdout   []byte `json:"stdout,omitempty"`
-	Stderr   []byte `json:"stderr,omitempty"`
-	TimedOut bool   `json:"timedOut,omitempty"`
-}
-type functionInvokeResponse struct {
-	InvocationID string            `json:"invocationId"`
-	Output       []byte            `json:"output,omitempty"`
-	ContentType  string            `json:"contentType,omitempty"`
-	Outputs      map[string]string `json:"outputs,omitempty"`
-}
-type sessionFileInfoResponse struct {
-	Path      string `json:"path"`
-	Directory bool   `json:"directory"`
-	SizeBytes int64  `json:"sizeBytes"`
 }

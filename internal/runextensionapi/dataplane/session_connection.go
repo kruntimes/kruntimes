@@ -9,26 +9,14 @@ import (
 	"io"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/kruntimes/kruntimes/api/runextensionapi"
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
 )
 
-const (
-	sessionConnectionMessageSend      = "send"
-	sessionConnectionMessageCancel    = "cancel"
-	sessionConnectionMessageHeartbeat = "heartbeat"
-)
-
-// sessionConnectionMessage is one client frame on a persistent Session
-// connection. The transport remains private to the SDK.
-type sessionConnectionMessage struct {
-	Type           string          `json:"type"`
-	IdempotencyKey string          `json:"idempotencyKey,omitempty"`
-	Operation      json.RawMessage `json:"operation,omitempty"`
-	OperationID    string          `json:"operationID,omitempty"`
-}
-
+// sessionConnectionFrame is one decoded client frame or its read error.
 type sessionConnectionFrame struct {
-	message sessionConnectionMessage
+	message runextensionapi.SessionConnectionFrame
 	err     error
 }
 type sessionOperationReceiveResult struct {
@@ -45,7 +33,7 @@ func readSessionConnectionFrames(connection *websocket.Conn, done <-chan struct{
 			if err == nil && messageType != websocket.TextMessage {
 				err = errors.New("Session connection frames must be JSON text")
 			}
-			var message sessionConnectionMessage
+			var message runextensionapi.SessionConnectionFrame
 			if err == nil {
 				message, err = decodeSessionConnectionMessage(payload)
 			}
@@ -80,31 +68,31 @@ func receiveSessionOperationEvents(ctx context.Context, stream pb.SessionRuntime
 	return events
 }
 
-func decodeSessionConnectionMessage(payload []byte) (sessionConnectionMessage, error) {
-	var message sessionConnectionMessage
+func decodeSessionConnectionMessage(payload []byte) (runextensionapi.SessionConnectionFrame, error) {
+	var message runextensionapi.SessionConnectionFrame
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&message); err != nil {
-		return sessionConnectionMessage{}, fmt.Errorf("decode Session connection frame: %w", err)
+		return runextensionapi.SessionConnectionFrame{}, fmt.Errorf("decode Session connection frame: %w", err)
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return sessionConnectionMessage{}, errors.New("Session connection frame must contain one JSON value")
+		return runextensionapi.SessionConnectionFrame{}, errors.New("Session connection frame must contain one JSON value")
 	}
 	switch message.Type {
-	case sessionConnectionMessageHeartbeat:
-		if message.OperationID != "" || len(message.Operation) != 0 || message.IdempotencyKey != "" {
-			return sessionConnectionMessage{}, errors.New("heartbeat frame must not include operation data")
+	case runextensionapi.SessionFrameTypeHeartbeat:
+		if message.Operation != nil || message.OperationID != "" || message.IdempotencyKey != "" {
+			return runextensionapi.SessionConnectionFrame{}, errors.New("heartbeat frame must not include operation data")
 		}
-	case sessionConnectionMessageSend:
-		if len(message.Operation) == 0 || message.OperationID != "" {
-			return sessionConnectionMessage{}, errors.New("send frame requires operation and must not include operationID")
+	case runextensionapi.SessionFrameTypeSend:
+		if message.Operation == nil || message.OperationID != "" {
+			return runextensionapi.SessionConnectionFrame{}, errors.New("send frame requires operation and must not include operationID")
 		}
-	case sessionConnectionMessageCancel:
-		if message.OperationID == "" || len(message.Operation) != 0 || message.IdempotencyKey != "" {
-			return sessionConnectionMessage{}, errors.New("cancel frame requires operationID only")
+	case runextensionapi.SessionFrameTypeCancel:
+		if message.Operation != nil || message.OperationID == "" || message.IdempotencyKey != "" {
+			return runextensionapi.SessionConnectionFrame{}, errors.New("cancel frame requires operationID only")
 		}
 	default:
-		return sessionConnectionMessage{}, fmt.Errorf("unsupported Session connection frame type %q", message.Type)
+		return runextensionapi.SessionConnectionFrame{}, fmt.Errorf("unsupported Session connection frame type %q", message.Type)
 	}
 	return message, nil
 }

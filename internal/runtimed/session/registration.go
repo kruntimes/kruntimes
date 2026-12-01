@@ -1,4 +1,4 @@
-package runtimed
+package session
 
 import (
 	"fmt"
@@ -10,10 +10,10 @@ import (
 	"github.com/kruntimes/kruntimes/internal/artifact"
 )
 
-// sessionRegistrationRequest builds the Pod-local registration request for a
+// RegistrationRequest builds the Pod-local registration request for a
 // Session Run. The assigned Pod UID fences stale runtimed instances after a
 // Run has been reassigned.
-func sessionRegistrationRequest(run *v1alpha1.Run, workingDir, artifactsDir string) (*pb.RegisterSessionRequest, error) {
+func RegistrationRequest(run *v1alpha1.Run, workingDir, artifactsDir string) (*pb.RegisterSessionRequest, error) {
 	if run == nil || run.UID == "" {
 		return nil, fmt.Errorf("session registration requires a Run UID")
 	}
@@ -27,7 +27,7 @@ func sessionRegistrationRequest(run *v1alpha1.Run, workingDir, artifactsDir stri
 	if session == nil {
 		return nil, fmt.Errorf("session registration requires session mode")
 	}
-	identity, err := sessionIdentityForRun(run)
+	identity, err := IdentityForRun(run)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func sessionRegistrationRequest(run *v1alpha1.Run, workingDir, artifactsDir stri
 	}, nil
 }
 
-func sessionIdentityForRun(run *v1alpha1.Run) (*pb.SessionIdentity, error) {
+func IdentityForRun(run *v1alpha1.Run) (*pb.SessionIdentity, error) {
 	if run == nil || run.UID == "" {
 		return nil, fmt.Errorf("session identity requires a Run UID")
 	}

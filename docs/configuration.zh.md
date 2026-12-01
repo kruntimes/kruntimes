@@ -27,6 +27,20 @@ helm template kruntimes ./charts/kruntimes --namespace kruntimes-system
 仅贡献者使用的 Make variables 和 chart validation commands 见
 [Development Guide](development.md) 和 [Testing Guide](testing.md)。
 
+## Session Journal 保留
+
+Session operation event 会持久化到每个 operation 的 journal，reader 可以 attach 并在 cursor 之后重放
+retained event。terminal journal 可以在 Run 被删除前清理：
+
+| 配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `runtimed.session.journalTerminalTTL` | `0s` | terminal event 之后经过该时长就删除 journal。`0s` 表示不做 TTL 清理。 |
+| `runtimed.session.journalMaxTerminalPerRun` | `0` | 每个 Session Run 最多保留多少个 terminal journal，超出的从最旧开始删除。`0` 表示不按数量清理。 |
+| `runtimed.session.journalGCInterval` | `1m` | runtimed 清理 terminal journal 的间隔。配置了任一 limit 时，`0` 会回退为 `1m`。 |
+
+两个 limit 可以同时设置。non-terminal journal 和 active operation 永远不会被清理。journal 被清理后，
+attach 到该 operation 会返回 `NotFound`；durable replay 只在 retention 窗口内有效。
+
 ## Console TLS
 
 Console 随 `kruntimes` chart 一同安装，并且只暴露 HTTPS。对于本地开发或明确受信任的部署，

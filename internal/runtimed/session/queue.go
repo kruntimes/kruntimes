@@ -1,4 +1,4 @@
-package runtimed
+package session
 
 import (
 	"context"
@@ -19,10 +19,10 @@ const (
 	defaultSessionOperationTimeout = 5 * time.Minute
 )
 
-// SessionOperationQueue serializes mutating operations for each Session Run.
+// OperationQueue serializes mutating operations for each Session Run.
 // The owning runtimed is its sole caller. A Run-specific limit can only reduce
 // the process-wide queue and timeout limits supplied at construction.
-type SessionOperationQueue struct {
+type OperationQueue struct {
 	mu                  sync.Mutex
 	maxQueueSize        int
 	maxOperationTimeout time.Duration
@@ -41,7 +41,7 @@ type sessionOperationQueueEntry struct {
 }
 
 // Ensure starts tracking a ready Session Run before its first operation.
-func (q *SessionOperationQueue) Ensure(run *v1alpha1.Run, activity time.Time) error {
+func (q *OperationQueue) Ensure(run *v1alpha1.Run, activity time.Time) error {
 	if q == nil {
 		return fmt.Errorf("session operation queue is not configured")
 	}
@@ -65,7 +65,7 @@ func (q *SessionOperationQueue) Ensure(run *v1alpha1.Run, activity time.Time) er
 
 // RenewLease records one server-observed persistent-connection heartbeat.
 // The caller is the owner runtimed proxy after it has verified Run identity.
-func (q *SessionOperationQueue) RenewLease(runUID string, heartbeat time.Time) bool {
+func (q *OperationQueue) RenewLease(runUID string, heartbeat time.Time) bool {
 	if q == nil || runUID == "" {
 		return false
 	}
@@ -84,7 +84,7 @@ func (q *SessionOperationQueue) RenewLease(runUID string, heartbeat time.Time) b
 
 // LeaseDeadline reports when a connection-backed Session should expire if no
 // further server-observed heartbeat arrives.
-func (q *SessionOperationQueue) LeaseDeadline(runUID string, timeout time.Duration) (time.Time, bool) {
+func (q *OperationQueue) LeaseDeadline(runUID string, timeout time.Duration) (time.Time, bool) {
 	if q == nil || runUID == "" || timeout <= 0 {
 		return time.Time{}, false
 	}
@@ -109,16 +109,16 @@ type sessionOperationResult struct {
 	err      error
 }
 
-// NewSessionOperationQueue creates the per-runtimed operation queue manager.
+// NewOperationQueue creates the per-runtimed operation queue manager.
 // Non-positive limits use the v0 defaults.
-func NewSessionOperationQueue(maxQueueSize int, maxOperationTimeout time.Duration) *SessionOperationQueue {
+func NewOperationQueue(maxQueueSize int, maxOperationTimeout time.Duration) *OperationQueue {
 	if maxQueueSize <= 0 {
 		maxQueueSize = defaultSessionQueueSize
 	}
 	if maxOperationTimeout <= 0 {
 		maxOperationTimeout = defaultSessionOperationTimeout
 	}
-	return &SessionOperationQueue{
+	return &OperationQueue{
 		maxQueueSize:        maxQueueSize,
 		maxOperationTimeout: maxOperationTimeout,
 		sessions:            make(map[string]*sessionOperationQueueEntry),
@@ -128,7 +128,7 @@ func NewSessionOperationQueue(maxQueueSize int, maxOperationTimeout time.Duratio
 // Execute waits for the Session Run's FIFO turn, then invokes execute with the
 // effective per-operation deadline. The caller's context can cancel work while
 // it is queued or running.
-func (q *SessionOperationQueue) Execute(
+func (q *OperationQueue) Execute(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	execute func(context.Context) (*pb.SessionOperationResult, error),
@@ -139,7 +139,7 @@ func (q *SessionOperationQueue) Execute(
 // ExecuteWithAdmission is Execute with a callback that runs immediately after
 // the operation has been admitted to the Session FIFO queue. The callback runs
 // outside the queue mutex, but before this call waits for the operation result.
-func (q *SessionOperationQueue) ExecuteWithAdmission(
+func (q *OperationQueue) ExecuteWithAdmission(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	onAdmitted func() error,
@@ -211,7 +211,7 @@ func (q *SessionOperationQueue) ExecuteWithAdmission(
 // Drain prevents new operations for a Session Run while allowing operations
 // already accepted into its FIFO queue to finish. It reports whether there is
 // no accepted work remaining. A missing queue entry is already drained.
-func (q *SessionOperationQueue) Drain(runUID string) bool {
+func (q *OperationQueue) Drain(runUID string) bool {
 	if q == nil || runUID == "" {
 		return true
 	}
@@ -227,7 +227,7 @@ func (q *SessionOperationQueue) Drain(runUID string) bool {
 // Close prevents new work for a Session Run, cancels the active operation, and
 // rejects each queued operation. It is idempotent and is called before runtimed
 // closes the corresponding Runtime Server session.
-func (q *SessionOperationQueue) Close(runUID string) {
+func (q *OperationQueue) Close(runUID string) {
 	if q == nil || runUID == "" {
 		return
 	}
@@ -244,7 +244,7 @@ func (q *SessionOperationQueue) Close(runUID string) {
 	entry.cancelActive()
 }
 
-func (q *SessionOperationQueue) limits(run *v1alpha1.Run) (string, int, time.Duration, error) {
+func (q *OperationQueue) limits(run *v1alpha1.Run) (string, int, time.Duration, error) {
 	if run == nil || run.UID == "" || run.Spec.Mode.Session == nil {
 		return "", 0, 0, fmt.Errorf("session Run is required")
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
 	runretry "github.com/kruntimes/kruntimes/internal/retry"
 	"github.com/kruntimes/kruntimes/internal/runstatus"
+	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 )
 
 const sessionRegistrationTimeout = 10 * time.Second
@@ -79,7 +80,7 @@ func (c *Controller) registerSession(ctx context.Context, ar *activeRun) error {
 	if c.ArtifactStore != nil {
 		artifactsDir = ar.artifactDir
 	}
-	request, err := sessionRegistrationRequest(ar.run, ar.workDir, artifactsDir)
+	request, err := session.RegistrationRequest(ar.run, ar.workDir, artifactsDir)
 	if err != nil {
 		return err
 	}
@@ -105,7 +106,7 @@ func (c *Controller) reconcileSessionRegistration(ctx context.Context, ar *activ
 	if c.sessionCli == nil {
 		return ctrl.Result{}, fmt.Errorf("SessionRuntime client is not configured")
 	}
-	identity, err := sessionIdentityForRun(ar.run)
+	identity, err := session.IdentityForRun(ar.run)
 	if err != nil {
 		return c.applyFailure(ctx, ar, runretry.ReasonSessionRegister, err.Error())
 	}
@@ -157,17 +158,15 @@ func (c *Controller) applySessionReady(ctx context.Context, ar *activeRun) (ctrl
 	if err := c.Status().Update(ctx, run); err != nil {
 		return ctrl.Result{}, err
 	}
-	if c.SessionOperations != nil {
-		if err := c.SessionOperations.Ensure(run, time.Now()); err != nil {
-			return ctrl.Result{}, fmt.Errorf("start Session idle tracking: %w", err)
-		}
+	if err := c.SessionOperationQueue.Ensure(run, time.Now()); err != nil {
+		return ctrl.Result{}, fmt.Errorf("start Session idle tracking: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: activeRunRequeueAfter(ar)}, nil
 }
 
 func (c *Controller) reconcileSessionRecovery(ctx context.Context, run *v1alpha1.Run) (ctrl.Result, error) {
 	ar := c.buildActiveRun(run)
-	identity, err := sessionIdentityForRun(run)
+	identity, err := session.IdentityForRun(run)
 	if err != nil {
 		return c.applyTerminal(ctx, ar, v1alpha1.RunFailed, runretry.ReasonExecutionLost, err.Error())
 	}
@@ -182,17 +181,15 @@ func (c *Controller) reconcileSessionRecovery(ctx context.Context, run *v1alpha1
 			if !c.tryClaimActiveRun(ar) {
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			}
-			if c.SessionOperations != nil {
-				activity := time.Now()
-				if lastActivity := response.GetLastActivityUnixNano(); lastActivity > 0 {
-					activity = time.Unix(0, lastActivity)
-				}
-				if err := c.SessionOperations.Ensure(run, activity); err != nil {
-					return ctrl.Result{}, fmt.Errorf("restore Session idle tracking: %w", err)
-				}
-				if leaseHeartbeat := response.GetLastLeaseHeartbeatUnixNano(); leaseHeartbeat > 0 {
-					c.SessionOperations.RenewLease(string(run.UID), time.Unix(0, leaseHeartbeat))
-				}
+			activity := time.Now()
+			if lastActivity := response.GetLastActivityUnixNano(); lastActivity > 0 {
+				activity = time.Unix(0, lastActivity)
+			}
+			if err := c.SessionOperationQueue.Ensure(run, activity); err != nil {
+				return ctrl.Result{}, fmt.Errorf("restore Session idle tracking: %w", err)
+			}
+			if leaseHeartbeat := response.GetLastLeaseHeartbeatUnixNano(); leaseHeartbeat > 0 {
+				c.SessionOperationQueue.RenewLease(string(run.UID), time.Unix(0, leaseHeartbeat))
 			}
 			c.recordActiveRuns(run.Spec.Runtime)
 			if run.Status.Phase == v1alpha1.RunRunning {
@@ -267,7 +264,7 @@ func (c *Controller) reconcileFinalizing(ctx context.Context, run *v1alpha1.Run)
 	if !ar.deadline.IsZero() && !now.Before(ar.deadline) {
 		return c.closeSessionAndApplyTerminal(ctx, ar, v1alpha1.RunTimeout, runretry.ReasonTimeout, fmt.Sprintf("timeout after %s", run.Spec.Timeout.Duration))
 	}
-	if c.SessionOperations != nil && !c.SessionOperations.Drain(uid) {
+	if !c.SessionOperationQueue.Drain(uid) {
 		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 	}
 	if err := c.ensureActiveSessionClosed(ctx, ar); err != nil {
@@ -317,13 +314,11 @@ func (c *Controller) closeRuntimeSession(ctx context.Context, run *v1alpha1.Run)
 	if run == nil {
 		return nil
 	}
-	if c.SessionOperations != nil {
-		c.SessionOperations.Close(string(run.UID))
-	}
+	c.SessionOperationQueue.Close(string(run.UID))
 	if c.sessionCli == nil {
 		return fmt.Errorf("SessionRuntime client is not configured")
 	}
-	identity, err := sessionIdentityForRun(run)
+	identity, err := session.IdentityForRun(run)
 	if err != nil {
 		return fmt.Errorf("build SessionRuntime close request: %w", err)
 	}

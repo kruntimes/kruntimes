@@ -558,14 +558,9 @@ class SessionRuntimeStub(object):
                 request_serializer=runtime__pb2.GetSessionStatusRequest.SerializeToString,
                 response_deserializer=runtime__pb2.SessionStatus.FromString,
                 _registered_method=True)
-        self.RenewSessionLease = channel.unary_unary(
-                '/executor.v1.SessionRuntime/RenewSessionLease',
-                request_serializer=runtime__pb2.RenewSessionLeaseRequest.SerializeToString,
-                response_deserializer=runtime__pb2.SessionStatus.FromString,
-                _registered_method=True)
-        self.StreamSessionOperation = channel.unary_stream(
+        self.StreamSessionOperation = channel.stream_stream(
                 '/executor.v1.SessionRuntime/StreamSessionOperation',
-                request_serializer=runtime__pb2.SessionOperationRequest.SerializeToString,
+                request_serializer=runtime__pb2.SessionOperationInput.SerializeToString,
                 response_deserializer=runtime__pb2.SessionOperationEvent.FromString,
                 _registered_method=True)
         self.ReadSessionFile = channel.unary_unary(
@@ -607,16 +602,11 @@ class SessionRuntimeServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def RenewSessionLease(self, request, context):
-        """RenewSessionLease records a server-observed connection heartbeat to renew the lease.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def StreamSessionOperation(self, request, context):
-        """StreamSessionOperation executes one mutation and emits ordered progress and
-        terminal events. The owner runtimed serializes the operation.
+    def StreamSessionOperation(self, request_iterator, context):
+        """StreamSessionOperation opens one duplex operation channel for a Session
+        connection. The first client message must be open; later messages submit
+        operations, cancel the active operation, or renew the Session lease. The
+        owner runtimed serializes operations and assigns event sequences.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -656,14 +646,9 @@ def add_SessionRuntimeServicer_to_server(servicer, server):
                     request_deserializer=runtime__pb2.GetSessionStatusRequest.FromString,
                     response_serializer=runtime__pb2.SessionStatus.SerializeToString,
             ),
-            'RenewSessionLease': grpc.unary_unary_rpc_method_handler(
-                    servicer.RenewSessionLease,
-                    request_deserializer=runtime__pb2.RenewSessionLeaseRequest.FromString,
-                    response_serializer=runtime__pb2.SessionStatus.SerializeToString,
-            ),
-            'StreamSessionOperation': grpc.unary_stream_rpc_method_handler(
+            'StreamSessionOperation': grpc.stream_stream_rpc_method_handler(
                     servicer.StreamSessionOperation,
-                    request_deserializer=runtime__pb2.SessionOperationRequest.FromString,
+                    request_deserializer=runtime__pb2.SessionOperationInput.FromString,
                     response_serializer=runtime__pb2.SessionOperationEvent.SerializeToString,
             ),
             'ReadSessionFile': grpc.unary_unary_rpc_method_handler(
@@ -752,7 +737,7 @@ class SessionRuntime(object):
             _registered_method=True)
 
     @staticmethod
-    def RenewSessionLease(request,
+    def StreamSessionOperation(request_iterator,
             target,
             options=(),
             channel_credentials=None,
@@ -762,38 +747,11 @@ class SessionRuntime(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/executor.v1.SessionRuntime/RenewSessionLease',
-            runtime__pb2.RenewSessionLeaseRequest.SerializeToString,
-            runtime__pb2.SessionStatus.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def StreamSessionOperation(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(
-            request,
+        return grpc.experimental.stream_stream(
+            request_iterator,
             target,
             '/executor.v1.SessionRuntime/StreamSessionOperation',
-            runtime__pb2.SessionOperationRequest.SerializeToString,
+            runtime__pb2.SessionOperationInput.SerializeToString,
             runtime__pb2.SessionOperationEvent.FromString,
             options,
             channel_credentials,

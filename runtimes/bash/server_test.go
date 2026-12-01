@@ -82,8 +82,25 @@ func startFunctionTestServer(t *testing.T, outputLimit int) (pb.FunctionRuntimeC
 type sessionTestClient struct{ pb.SessionRuntimeClient }
 
 func (c sessionTestClient) collectSessionOperation(ctx context.Context, request *pb.SessionOperationRequest) (*pb.SessionOperationResult, error) {
-	stream, err := c.StreamSessionOperation(ctx, request)
+	if request.GetIdempotencyKey() == "" {
+		request.IdempotencyKey = fmt.Sprintf("session-test-%d", time.Now().UnixNano())
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := c.StreamSessionOperation(operationCtx)
 	if err != nil {
+		return nil, err
+	}
+	if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{Open: &pb.SessionOperationOpen{Identity: request.GetIdentity()}}}); err != nil {
+		return nil, err
+	}
+	if opened, err := stream.Recv(); err != nil || opened.GetOpened() == nil {
+		if err != nil {
+			return nil, err
+		}
+		return nil, status.Error(codes.Internal, "operation stream did not open")
+	}
+	if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Submit{Submit: request}}); err != nil {
 		return nil, err
 	}
 	var stdout, stderr []byte
@@ -101,6 +118,9 @@ func (c sessionTestClient) collectSessionOperation(ctx context.Context, request 
 			} else {
 				stderr = append(stderr, output.GetData()...)
 			}
+		}
+		if failure := event.GetFailed(); failure != nil {
+			return nil, status.Error(codes.Code(failure.GetCode()), failure.GetMessage())
 		}
 		if completed := event.GetCompleted(); completed != nil {
 			if command := completed.GetCommand(); command != nil {
@@ -254,14 +274,41 @@ func TestSessionRuntimeRegisterStatusCloseAndAssignmentFencing(t *testing.T) {
 	if current.State != pb.SessionState_SESSION_STATE_READY {
 		t.Fatalf("session state = %v, want ready", current.State)
 	}
-	leaseBefore := current.LastLeaseHeartbeatUnixNano
-	if _, err := client.RenewSessionLease(context.Background(), &pb.RenewSessionLeaseRequest{Identity: identity}); err != nil {
-		t.Fatalf("RenewSessionLease: %v", err)
+	operationCtx, operationCancel := context.WithCancel(context.Background())
+	stream, err := client.StreamSessionOperation(operationCtx)
+	if err != nil {
+		t.Fatalf("open Session stream: %v", err)
+	}
+	if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{Open: &pb.SessionOperationOpen{Identity: identity}}}); err != nil {
+		t.Fatalf("send Session open: %v", err)
+	}
+	if opened, err := stream.Recv(); err != nil || opened.GetOpened() == nil {
+		t.Fatalf("receive Session opened: %v %#v", err, opened)
 	}
 	current, err = client.GetSessionStatus(context.Background(), &pb.GetSessionStatusRequest{Identity: identity})
-	if err != nil || current.LastLeaseHeartbeatUnixNano <= leaseBefore {
-		t.Fatalf("lease heartbeat after touch = %#v, err = %v", current, err)
+	if err != nil {
+		t.Fatalf("GetSessionStatus after open: %v", err)
 	}
+	afterOpen := current.LastLeaseHeartbeatUnixNano
+	time.Sleep(time.Millisecond)
+	if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Heartbeat{Heartbeat: &pb.SessionOperationHeartbeat{}}}); err != nil {
+		t.Fatalf("send Session heartbeat: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		current, err = client.GetSessionStatus(context.Background(), &pb.GetSessionStatusRequest{Identity: identity})
+		if err != nil {
+			t.Fatalf("GetSessionStatus after heartbeat: %v", err)
+		}
+		if current.LastLeaseHeartbeatUnixNano > afterOpen {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lease heartbeat did not advance after heartbeat frame: %#v", current)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	operationCancel()
 	if _, err := client.CloseSession(context.Background(), &pb.CloseSessionRequest{Identity: identity}); err != nil {
 		t.Fatalf("CloseSession: %v", err)
 	}
@@ -392,15 +439,27 @@ func TestSessionRuntimeStreamsCommandOutputBeforeCompletion(t *testing.T) {
 		t.Fatalf("RegisterSession: %v", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	started := time.Now()
-	stream, err := client.StreamSessionOperation(context.Background(), &pb.SessionOperationRequest{
-		Identity: identity,
+	stream, err := client.StreamSessionOperation(ctx)
+	if err != nil {
+		t.Fatalf("StreamSessionOperation: %v", err)
+	}
+	if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Open{Open: &pb.SessionOperationOpen{Identity: identity}}}); err != nil {
+		t.Fatalf("send open: %v", err)
+	}
+	if opened, err := stream.Recv(); err != nil || opened.GetOpened() == nil {
+		t.Fatalf("receive opened: %v %#v", err, opened)
+	}
+	if err := stream.Send(&pb.SessionOperationInput{Input: &pb.SessionOperationInput_Submit{Submit: &pb.SessionOperationRequest{
+		Identity:       identity,
+		IdempotencyKey: "stream-command",
 		Operation: &pb.SessionOperationRequest_Command{Command: &pb.SessionCommand{
 			Argv: []string{"sh", "-c", "printf first; sleep 1; printf second"},
 		}},
-	})
-	if err != nil {
-		t.Fatalf("StreamSessionOperation: %v", err)
+	}}}); err != nil {
+		t.Fatalf("send submit: %v", err)
 	}
 	first, err := stream.Recv()
 	if err != nil {
@@ -416,14 +475,12 @@ func TestSessionRuntimeStreamsCommandOutputBeforeCompletion(t *testing.T) {
 	var completed *pb.SessionOperationResult
 	for {
 		event, err := stream.Recv()
-		if err == io.EOF {
-			break
-		}
 		if err != nil {
 			t.Fatalf("receive stream event: %v", err)
 		}
 		if event.GetCompleted() != nil {
 			completed = event.GetCompleted()
+			break
 		}
 	}
 	if completed == nil || completed.GetCommand().GetExitCode() != 0 || len(completed.GetCommand().GetStdout()) != 0 || len(completed.GetCommand().GetStderr()) != 0 {

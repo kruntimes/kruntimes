@@ -1,4 +1,4 @@
-package runtimed
+package session
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
 )
 
-func TestSessionOperationQueueExecutesMutationsInFIFOOrder(t *testing.T) {
-	queue := NewSessionOperationQueue(2, time.Minute)
+func TestOperationQueueExecutesMutationsInFIFOOrder(t *testing.T) {
+	queue := NewOperationQueue(2, time.Minute)
 	run := queuedSessionRun("session")
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -55,8 +55,8 @@ func TestSessionOperationQueueExecutesMutationsInFIFOOrder(t *testing.T) {
 	}
 }
 
-func TestSessionOperationQueueWaitsForAdmissionCallback(t *testing.T) {
-	queue := NewSessionOperationQueue(1, time.Minute)
+func TestOperationQueueWaitsForAdmissionCallback(t *testing.T) {
+	queue := NewOperationQueue(1, time.Minute)
 	run := queuedSessionRun("session-run")
 	admissionStarted := make(chan struct{})
 	releaseAdmission := make(chan struct{})
@@ -87,8 +87,8 @@ func TestSessionOperationQueueWaitsForAdmissionCallback(t *testing.T) {
 	}
 }
 
-func TestSessionOperationQueueLeaseDeadlineTracksHeartbeatsSeparatelyFromOperations(t *testing.T) {
-	queue := NewSessionOperationQueue(1, time.Minute)
+func TestOperationQueueLeaseDeadlineTracksHeartbeatsSeparatelyFromOperations(t *testing.T) {
+	queue := NewOperationQueue(1, time.Minute)
 	run := queuedSessionRun("session")
 	start := time.Now().Add(-2 * time.Second)
 	if err := queue.Ensure(run, start); err != nil {
@@ -107,8 +107,8 @@ func TestSessionOperationQueueLeaseDeadlineTracksHeartbeatsSeparatelyFromOperati
 	}
 }
 
-func TestSessionOperationQueueRejectsWhenQueuedMutationLimitIsReached(t *testing.T) {
-	queue := NewSessionOperationQueue(8, time.Minute)
+func TestOperationQueueRejectsWhenQueuedMutationLimitIsReached(t *testing.T) {
+	queue := NewOperationQueue(8, time.Minute)
 	run := queuedSessionRun("session")
 	limit := int32(1)
 	run.Spec.Mode.Session.QueueSize = &limit
@@ -149,8 +149,8 @@ func TestSessionOperationQueueRejectsWhenQueuedMutationLimitIsReached(t *testing
 	}
 }
 
-func TestSessionOperationQueueCloseCancelsActiveAndQueuedMutations(t *testing.T) {
-	queue := NewSessionOperationQueue(2, time.Minute)
+func TestOperationQueueCloseCancelsActiveAndQueuedMutations(t *testing.T) {
+	queue := NewOperationQueue(2, time.Minute)
 	run := queuedSessionRun("session")
 	started := make(chan struct{})
 	queuedExecuted := make(chan struct{}, 1)
@@ -191,8 +191,8 @@ func TestSessionOperationQueueCloseCancelsActiveAndQueuedMutations(t *testing.T)
 	}
 }
 
-func TestSessionOperationQueueDrainCompletesAcceptedMutations(t *testing.T) {
-	queue := NewSessionOperationQueue(2, time.Minute)
+func TestOperationQueueDrainCompletesAcceptedMutations(t *testing.T) {
+	queue := NewOperationQueue(2, time.Minute)
 	run := queuedSessionRun("session")
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -244,8 +244,8 @@ func TestSessionOperationQueueDrainCompletesAcceptedMutations(t *testing.T) {
 	}
 }
 
-func TestSessionOperationQueueAppliesSessionOperationTimeout(t *testing.T) {
-	queue := NewSessionOperationQueue(1, time.Minute)
+func TestOperationQueueAppliesSessionOperationTimeout(t *testing.T) {
+	queue := NewOperationQueue(1, time.Minute)
 	run := queuedSessionRun("session")
 	run.Spec.Mode.Session.OperationTimeout = &metav1.Duration{Duration: 10 * time.Millisecond}
 
@@ -265,7 +265,7 @@ func queuedSessionRun(uid string) *v1alpha1.Run {
 	}
 }
 
-func waitForQueueDepth(t *testing.T, queue *SessionOperationQueue, uid string, want int) {
+func waitForQueueDepth(t *testing.T, queue *OperationQueue, uid string, want int) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {

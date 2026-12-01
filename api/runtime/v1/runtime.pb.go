@@ -1638,51 +1638,6 @@ func (x *GetSessionStatusRequest) GetIdentity() *SessionIdentity {
 	return nil
 }
 
-type RenewSessionLeaseRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Immutable assignment identity for the connected Session Run.
-	Identity      *SessionIdentity `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RenewSessionLeaseRequest) Reset() {
-	*x = RenewSessionLeaseRequest{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[24]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RenewSessionLeaseRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RenewSessionLeaseRequest) ProtoMessage() {}
-
-func (x *RenewSessionLeaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[24]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RenewSessionLeaseRequest.ProtoReflect.Descriptor instead.
-func (*RenewSessionLeaseRequest) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{24}
-}
-
-func (x *RenewSessionLeaseRequest) GetIdentity() *SessionIdentity {
-	if x != nil {
-		return x.Identity
-	}
-	return nil
-}
-
 type SessionStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Immutable assignment identity of the local session.
@@ -1702,7 +1657,7 @@ type SessionStatus struct {
 
 func (x *SessionStatus) Reset() {
 	*x = SessionStatus{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[25]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1714,7 +1669,7 @@ func (x *SessionStatus) String() string {
 func (*SessionStatus) ProtoMessage() {}
 
 func (x *SessionStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[25]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1727,7 +1682,7 @@ func (x *SessionStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionStatus.ProtoReflect.Descriptor instead.
 func (*SessionStatus) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{25}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *SessionStatus) GetIdentity() *SessionIdentity {
@@ -1765,12 +1720,265 @@ func (x *SessionStatus) GetLastLeaseHeartbeatUnixNano() int64 {
 	return 0
 }
 
-// SessionOperationRequest carries exactly one mutation. Owner runtimed
-// serializes it in the session queue and applies policy before calling the
-// local Runtime Server.
+// SessionOperationInput is one client message on a duplex Session operation
+// stream. Open must be the first message; later messages submit operations,
+// cancel the active operation, or renew the Session lease.
+type SessionOperationInput struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Input:
+	//
+	//	*SessionOperationInput_Open
+	//	*SessionOperationInput_Submit
+	//	*SessionOperationInput_Cancel
+	//	*SessionOperationInput_Heartbeat
+	Input         isSessionOperationInput_Input `protobuf_oneof:"input"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionOperationInput) Reset() {
+	*x = SessionOperationInput{}
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionOperationInput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionOperationInput) ProtoMessage() {}
+
+func (x *SessionOperationInput) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionOperationInput.ProtoReflect.Descriptor instead.
+func (*SessionOperationInput) Descriptor() ([]byte, []int) {
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *SessionOperationInput) GetInput() isSessionOperationInput_Input {
+	if x != nil {
+		return x.Input
+	}
+	return nil
+}
+
+func (x *SessionOperationInput) GetOpen() *SessionOperationOpen {
+	if x != nil {
+		if x, ok := x.Input.(*SessionOperationInput_Open); ok {
+			return x.Open
+		}
+	}
+	return nil
+}
+
+func (x *SessionOperationInput) GetSubmit() *SessionOperationRequest {
+	if x != nil {
+		if x, ok := x.Input.(*SessionOperationInput_Submit); ok {
+			return x.Submit
+		}
+	}
+	return nil
+}
+
+func (x *SessionOperationInput) GetCancel() *SessionOperationCancel {
+	if x != nil {
+		if x, ok := x.Input.(*SessionOperationInput_Cancel); ok {
+			return x.Cancel
+		}
+	}
+	return nil
+}
+
+func (x *SessionOperationInput) GetHeartbeat() *SessionOperationHeartbeat {
+	if x != nil {
+		if x, ok := x.Input.(*SessionOperationInput_Heartbeat); ok {
+			return x.Heartbeat
+		}
+	}
+	return nil
+}
+
+type isSessionOperationInput_Input interface {
+	isSessionOperationInput_Input()
+}
+
+type SessionOperationInput_Open struct {
+	// Open binds the stream to one Session assignment.
+	Open *SessionOperationOpen `protobuf:"bytes,1,opt,name=open,proto3,oneof"`
+}
+
+type SessionOperationInput_Submit struct {
+	// Submit admits one operation to the owner runtimed FIFO queue, or
+	// attaches to an existing operation when after_sequence is set and no
+	// operation payload is present.
+	Submit *SessionOperationRequest `protobuf:"bytes,2,opt,name=submit,proto3,oneof"`
+}
+
+type SessionOperationInput_Cancel struct {
+	// Cancel cancels the active operation without closing the stream.
+	Cancel *SessionOperationCancel `protobuf:"bytes,3,opt,name=cancel,proto3,oneof"`
+}
+
+type SessionOperationInput_Heartbeat struct {
+	// Heartbeat renews the Session lease. It carries no client timestamp;
+	// the receiver records its own server-observed time.
+	Heartbeat *SessionOperationHeartbeat `protobuf:"bytes,4,opt,name=heartbeat,proto3,oneof"`
+}
+
+func (*SessionOperationInput_Open) isSessionOperationInput_Input() {}
+
+func (*SessionOperationInput_Submit) isSessionOperationInput_Input() {}
+
+func (*SessionOperationInput_Cancel) isSessionOperationInput_Input() {}
+
+func (*SessionOperationInput_Heartbeat) isSessionOperationInput_Input() {}
+
+type SessionOperationOpen struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Immutable assignment identity for the Session Run owning this stream.
+	Identity      *SessionIdentity `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionOperationOpen) Reset() {
+	*x = SessionOperationOpen{}
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionOperationOpen) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionOperationOpen) ProtoMessage() {}
+
+func (x *SessionOperationOpen) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionOperationOpen.ProtoReflect.Descriptor instead.
+func (*SessionOperationOpen) Descriptor() ([]byte, []int) {
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *SessionOperationOpen) GetIdentity() *SessionIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+type SessionOperationCancel struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// OperationID identifies the in-flight operation to cancel.
+	OperationId   string `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionOperationCancel) Reset() {
+	*x = SessionOperationCancel{}
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionOperationCancel) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionOperationCancel) ProtoMessage() {}
+
+func (x *SessionOperationCancel) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionOperationCancel.ProtoReflect.Descriptor instead.
+func (*SessionOperationCancel) Descriptor() ([]byte, []int) {
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *SessionOperationCancel) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+type SessionOperationHeartbeat struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionOperationHeartbeat) Reset() {
+	*x = SessionOperationHeartbeat{}
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionOperationHeartbeat) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionOperationHeartbeat) ProtoMessage() {}
+
+func (x *SessionOperationHeartbeat) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionOperationHeartbeat.ProtoReflect.Descriptor instead.
+func (*SessionOperationHeartbeat) Descriptor() ([]byte, []int) {
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{28}
+}
+
+// SessionOperationRequest carries exactly one mutation, or identifies an
+// existing operation to attach to when after_sequence is set and no operation
+// payload is present. Owner runtimed serializes mutations in the session queue
+// and applies policy before calling the local Runtime Server.
 type SessionOperationRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Immutable assignment identity for the Session Run receiving this operation.
+	// Immutable assignment identity for the Session Run receiving this
+	// operation. It may be omitted on submit after open, where the stream
+	// identity is authoritative.
 	Identity *SessionIdentity `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
 	// Types that are valid to be assigned to Operation:
 	//
@@ -1784,17 +1992,18 @@ type SessionOperationRequest struct {
 	// assigned by the Console when the caller does not provide one.
 	// Reusing a key with different operation contents is rejected.
 	IdempotencyKey string `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	// ResumeAfterSequence requests retained events strictly after this cursor.
-	// It is only valid for StreamSessionOperation and must not be combined with
-	// a new operation payload.
-	ResumeAfterSequence int64 `protobuf:"varint,8,opt,name=resume_after_sequence,json=resumeAfterSequence,proto3" json:"resume_after_sequence,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// AfterSequence attaches to an existing operation's retained event stream
+	// strictly after this cursor. It requires idempotency_key and must not be
+	// combined with a new operation payload. Attaching replays retained events
+	// and then follows live events; it never re-executes the operation.
+	AfterSequence int64 `protobuf:"varint,8,opt,name=after_sequence,json=afterSequence,proto3" json:"after_sequence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SessionOperationRequest) Reset() {
 	*x = SessionOperationRequest{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[26]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1806,7 +2015,7 @@ func (x *SessionOperationRequest) String() string {
 func (*SessionOperationRequest) ProtoMessage() {}
 
 func (x *SessionOperationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[26]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1819,7 +2028,7 @@ func (x *SessionOperationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationRequest.ProtoReflect.Descriptor instead.
 func (*SessionOperationRequest) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{26}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *SessionOperationRequest) GetIdentity() *SessionIdentity {
@@ -1888,9 +2097,9 @@ func (x *SessionOperationRequest) GetIdempotencyKey() string {
 	return ""
 }
 
-func (x *SessionOperationRequest) GetResumeAfterSequence() int64 {
+func (x *SessionOperationRequest) GetAfterSequence() int64 {
 	if x != nil {
-		return x.ResumeAfterSequence
+		return x.AfterSequence
 	}
 	return 0
 }
@@ -1957,7 +2166,7 @@ type SessionCommand struct {
 
 func (x *SessionCommand) Reset() {
 	*x = SessionCommand{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[27]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1969,7 +2178,7 @@ func (x *SessionCommand) String() string {
 func (*SessionCommand) ProtoMessage() {}
 
 func (x *SessionCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[27]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1982,7 +2191,7 @@ func (x *SessionCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionCommand.ProtoReflect.Descriptor instead.
 func (*SessionCommand) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{27}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SessionCommand) GetArgv() []string {
@@ -2038,7 +2247,7 @@ type SessionOperationResult struct {
 
 func (x *SessionOperationResult) Reset() {
 	*x = SessionOperationResult{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[28]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2050,7 +2259,7 @@ func (x *SessionOperationResult) String() string {
 func (*SessionOperationResult) ProtoMessage() {}
 
 func (x *SessionOperationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[28]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2063,7 +2272,7 @@ func (x *SessionOperationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationResult.ProtoReflect.Descriptor instead.
 func (*SessionOperationResult) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{28}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *SessionOperationResult) GetCommand() *SessionCommandResult {
@@ -2074,13 +2283,20 @@ func (x *SessionOperationResult) GetCommand() *SessionCommandResult {
 }
 
 // SessionOperationEvent is one ordered event emitted while a Session operation
-// is active. Owner runtimed assigns sequence to every event before forwarding it
-// to callers.
+// is active. Owner runtimed assigns sequence to every operation event before
+// forwarding it to callers. Runtime Servers echo the submitted idempotency key
+// as operation_id on every event they emit.
 type SessionOperationEvent struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Sequence int64                  `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Sequence is zero for the stream-level opened event and starts at one for
+	// each operation.
+	Sequence int64 `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	// OperationID identifies the operation this event belongs to. It is empty
+	// on the stream-level opened event.
+	OperationId string `protobuf:"bytes,7,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	// Types that are valid to be assigned to Event:
 	//
+	//	*SessionOperationEvent_Opened
 	//	*SessionOperationEvent_Accepted
 	//	*SessionOperationEvent_Output
 	//	*SessionOperationEvent_Progress
@@ -2093,7 +2309,7 @@ type SessionOperationEvent struct {
 
 func (x *SessionOperationEvent) Reset() {
 	*x = SessionOperationEvent{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[29]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2105,7 +2321,7 @@ func (x *SessionOperationEvent) String() string {
 func (*SessionOperationEvent) ProtoMessage() {}
 
 func (x *SessionOperationEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[29]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2118,7 +2334,7 @@ func (x *SessionOperationEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationEvent.ProtoReflect.Descriptor instead.
 func (*SessionOperationEvent) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{29}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SessionOperationEvent) GetSequence() int64 {
@@ -2128,9 +2344,25 @@ func (x *SessionOperationEvent) GetSequence() int64 {
 	return 0
 }
 
+func (x *SessionOperationEvent) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
 func (x *SessionOperationEvent) GetEvent() isSessionOperationEvent_Event {
 	if x != nil {
 		return x.Event
+	}
+	return nil
+}
+
+func (x *SessionOperationEvent) GetOpened() *SessionOperationOpened {
+	if x != nil {
+		if x, ok := x.Event.(*SessionOperationEvent_Opened); ok {
+			return x.Opened
+		}
 	}
 	return nil
 }
@@ -2184,6 +2416,11 @@ type isSessionOperationEvent_Event interface {
 	isSessionOperationEvent_Event()
 }
 
+type SessionOperationEvent_Opened struct {
+	// Opened is emitted exactly once, after open, before any operation event.
+	Opened *SessionOperationOpened `protobuf:"bytes,8,opt,name=opened,proto3,oneof"`
+}
+
 type SessionOperationEvent_Accepted struct {
 	// Accepted is emitted after runtimed has admitted the operation to its
 	// per-Session FIFO queue.
@@ -2212,6 +2449,8 @@ type SessionOperationEvent_Failed struct {
 	Failed *SessionOperationFailure `protobuf:"bytes,6,opt,name=failed,proto3,oneof"`
 }
 
+func (*SessionOperationEvent_Opened) isSessionOperationEvent_Event() {}
+
 func (*SessionOperationEvent_Accepted) isSessionOperationEvent_Event() {}
 
 func (*SessionOperationEvent_Output) isSessionOperationEvent_Event() {}
@@ -2222,9 +2461,56 @@ func (*SessionOperationEvent_Completed) isSessionOperationEvent_Event() {}
 
 func (*SessionOperationEvent_Failed) isSessionOperationEvent_Event() {}
 
+type SessionOperationOpened struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// LastLeaseHeartbeatUnixNano is the server-observed lease timestamp
+	// recorded when the stream was opened.
+	LastLeaseHeartbeatUnixNano int64 `protobuf:"varint,1,opt,name=last_lease_heartbeat_unix_nano,json=lastLeaseHeartbeatUnixNano,proto3" json:"last_lease_heartbeat_unix_nano,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
+}
+
+func (x *SessionOperationOpened) Reset() {
+	*x = SessionOperationOpened{}
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionOperationOpened) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionOperationOpened) ProtoMessage() {}
+
+func (x *SessionOperationOpened) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionOperationOpened.ProtoReflect.Descriptor instead.
+func (*SessionOperationOpened) Descriptor() ([]byte, []int) {
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *SessionOperationOpened) GetLastLeaseHeartbeatUnixNano() int64 {
+	if x != nil {
+		return x.LastLeaseHeartbeatUnixNano
+	}
+	return 0
+}
+
 type SessionOperationAccepted struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// OperationID is the durable opaque handle used to resume this operation.
+	// OperationID is the durable opaque handle used to attach to this
+	// operation's retained event stream.
 	OperationId   string `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2232,7 +2518,7 @@ type SessionOperationAccepted struct {
 
 func (x *SessionOperationAccepted) Reset() {
 	*x = SessionOperationAccepted{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[30]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2244,7 +2530,7 @@ func (x *SessionOperationAccepted) String() string {
 func (*SessionOperationAccepted) ProtoMessage() {}
 
 func (x *SessionOperationAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[30]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2257,7 +2543,7 @@ func (x *SessionOperationAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationAccepted.ProtoReflect.Descriptor instead.
 func (*SessionOperationAccepted) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{30}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *SessionOperationAccepted) GetOperationId() string {
@@ -2277,7 +2563,7 @@ type SessionOperationOutput struct {
 
 func (x *SessionOperationOutput) Reset() {
 	*x = SessionOperationOutput{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[31]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2289,7 +2575,7 @@ func (x *SessionOperationOutput) String() string {
 func (*SessionOperationOutput) ProtoMessage() {}
 
 func (x *SessionOperationOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[31]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2302,7 +2588,7 @@ func (x *SessionOperationOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationOutput.ProtoReflect.Descriptor instead.
 func (*SessionOperationOutput) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{31}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SessionOperationOutput) GetStream() SessionOperationOutputStream {
@@ -2337,7 +2623,7 @@ type SessionOperationProgress struct {
 
 func (x *SessionOperationProgress) Reset() {
 	*x = SessionOperationProgress{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[32]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2349,7 +2635,7 @@ func (x *SessionOperationProgress) String() string {
 func (*SessionOperationProgress) ProtoMessage() {}
 
 func (x *SessionOperationProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[32]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2362,7 +2648,7 @@ func (x *SessionOperationProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationProgress.ProtoReflect.Descriptor instead.
 func (*SessionOperationProgress) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{32}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *SessionOperationProgress) GetKind() SessionOperationProgressKind {
@@ -2419,7 +2705,7 @@ type SessionOperationFailure struct {
 
 func (x *SessionOperationFailure) Reset() {
 	*x = SessionOperationFailure{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[33]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2431,7 +2717,7 @@ func (x *SessionOperationFailure) String() string {
 func (*SessionOperationFailure) ProtoMessage() {}
 
 func (x *SessionOperationFailure) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[33]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2444,7 +2730,7 @@ func (x *SessionOperationFailure) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionOperationFailure.ProtoReflect.Descriptor instead.
 func (*SessionOperationFailure) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{33}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *SessionOperationFailure) GetCode() int32 {
@@ -2477,7 +2763,7 @@ type SessionCommandResult struct {
 
 func (x *SessionCommandResult) Reset() {
 	*x = SessionCommandResult{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[34]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2489,7 +2775,7 @@ func (x *SessionCommandResult) String() string {
 func (*SessionCommandResult) ProtoMessage() {}
 
 func (x *SessionCommandResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[34]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2502,7 +2788,7 @@ func (x *SessionCommandResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionCommandResult.ProtoReflect.Descriptor instead.
 func (*SessionCommandResult) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{34}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SessionCommandResult) GetExitCode() int32 {
@@ -2547,7 +2833,7 @@ type ReadSessionFileRequest struct {
 
 func (x *ReadSessionFileRequest) Reset() {
 	*x = ReadSessionFileRequest{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[35]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2559,7 +2845,7 @@ func (x *ReadSessionFileRequest) String() string {
 func (*ReadSessionFileRequest) ProtoMessage() {}
 
 func (x *ReadSessionFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[35]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2572,7 +2858,7 @@ func (x *ReadSessionFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSessionFileRequest.ProtoReflect.Descriptor instead.
 func (*ReadSessionFileRequest) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{35}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ReadSessionFileRequest) GetIdentity() *SessionIdentity {
@@ -2608,7 +2894,7 @@ type ReadSessionFileResponse struct {
 
 func (x *ReadSessionFileResponse) Reset() {
 	*x = ReadSessionFileResponse{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[36]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2620,7 +2906,7 @@ func (x *ReadSessionFileResponse) String() string {
 func (*ReadSessionFileResponse) ProtoMessage() {}
 
 func (x *ReadSessionFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[36]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2633,7 +2919,7 @@ func (x *ReadSessionFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSessionFileResponse.ProtoReflect.Descriptor instead.
 func (*ReadSessionFileResponse) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{36}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ReadSessionFileResponse) GetContents() []byte {
@@ -2668,7 +2954,7 @@ type ListSessionFilesRequest struct {
 
 func (x *ListSessionFilesRequest) Reset() {
 	*x = ListSessionFilesRequest{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[37]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2680,7 +2966,7 @@ func (x *ListSessionFilesRequest) String() string {
 func (*ListSessionFilesRequest) ProtoMessage() {}
 
 func (x *ListSessionFilesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[37]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2693,7 +2979,7 @@ func (x *ListSessionFilesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionFilesRequest.ProtoReflect.Descriptor instead.
 func (*ListSessionFilesRequest) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{37}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ListSessionFilesRequest) GetIdentity() *SessionIdentity {
@@ -2738,7 +3024,7 @@ type SessionFileInfo struct {
 
 func (x *SessionFileInfo) Reset() {
 	*x = SessionFileInfo{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[38]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2750,7 +3036,7 @@ func (x *SessionFileInfo) String() string {
 func (*SessionFileInfo) ProtoMessage() {}
 
 func (x *SessionFileInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[38]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2763,7 +3049,7 @@ func (x *SessionFileInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionFileInfo.ProtoReflect.Descriptor instead.
 func (*SessionFileInfo) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{38}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SessionFileInfo) GetPath() string {
@@ -2799,7 +3085,7 @@ type ListSessionFilesResponse struct {
 
 func (x *ListSessionFilesResponse) Reset() {
 	*x = ListSessionFilesResponse{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[39]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2811,7 +3097,7 @@ func (x *ListSessionFilesResponse) String() string {
 func (*ListSessionFilesResponse) ProtoMessage() {}
 
 func (x *ListSessionFilesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[39]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2824,7 +3110,7 @@ func (x *ListSessionFilesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionFilesResponse.ProtoReflect.Descriptor instead.
 func (*ListSessionFilesResponse) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{39}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ListSessionFilesResponse) GetEntries() []*SessionFileInfo {
@@ -2855,7 +3141,7 @@ type SessionFileWrite struct {
 
 func (x *SessionFileWrite) Reset() {
 	*x = SessionFileWrite{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[40]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2867,7 +3153,7 @@ func (x *SessionFileWrite) String() string {
 func (*SessionFileWrite) ProtoMessage() {}
 
 func (x *SessionFileWrite) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[40]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2880,7 +3166,7 @@ func (x *SessionFileWrite) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionFileWrite.ProtoReflect.Descriptor instead.
 func (*SessionFileWrite) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{40}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *SessionFileWrite) GetPath() string {
@@ -2914,7 +3200,7 @@ type SessionDirectoryCreate struct {
 
 func (x *SessionDirectoryCreate) Reset() {
 	*x = SessionDirectoryCreate{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[41]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2926,7 +3212,7 @@ func (x *SessionDirectoryCreate) String() string {
 func (*SessionDirectoryCreate) ProtoMessage() {}
 
 func (x *SessionDirectoryCreate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[41]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2939,7 +3225,7 @@ func (x *SessionDirectoryCreate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionDirectoryCreate.ProtoReflect.Descriptor instead.
 func (*SessionDirectoryCreate) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{41}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *SessionDirectoryCreate) GetPath() string {
@@ -2961,7 +3247,7 @@ type SessionFileDelete struct {
 
 func (x *SessionFileDelete) Reset() {
 	*x = SessionFileDelete{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[42]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2973,7 +3259,7 @@ func (x *SessionFileDelete) String() string {
 func (*SessionFileDelete) ProtoMessage() {}
 
 func (x *SessionFileDelete) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[42]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2986,7 +3272,7 @@ func (x *SessionFileDelete) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionFileDelete.ProtoReflect.Descriptor instead.
 func (*SessionFileDelete) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{42}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *SessionFileDelete) GetPath() string {
@@ -3017,7 +3303,7 @@ type SessionFileRename struct {
 
 func (x *SessionFileRename) Reset() {
 	*x = SessionFileRename{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[43]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3029,7 +3315,7 @@ func (x *SessionFileRename) String() string {
 func (*SessionFileRename) ProtoMessage() {}
 
 func (x *SessionFileRename) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[43]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3042,7 +3328,7 @@ func (x *SessionFileRename) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionFileRename.ProtoReflect.Descriptor instead.
 func (*SessionFileRename) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{43}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *SessionFileRename) GetSourcePath() string {
@@ -3076,7 +3362,7 @@ type CloseSessionRequest struct {
 
 func (x *CloseSessionRequest) Reset() {
 	*x = CloseSessionRequest{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[44]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3088,7 +3374,7 @@ func (x *CloseSessionRequest) String() string {
 func (*CloseSessionRequest) ProtoMessage() {}
 
 func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[44]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3101,7 +3387,7 @@ func (x *CloseSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionRequest.ProtoReflect.Descriptor instead.
 func (*CloseSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{44}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CloseSessionRequest) GetIdentity() *SessionIdentity {
@@ -3121,7 +3407,7 @@ type CloseSessionResponse struct {
 
 func (x *CloseSessionResponse) Reset() {
 	*x = CloseSessionResponse{}
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[45]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3133,7 +3419,7 @@ func (x *CloseSessionResponse) String() string {
 func (*CloseSessionResponse) ProtoMessage() {}
 
 func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runtime_v1_runtime_proto_msgTypes[45]
+	mi := &file_api_runtime_v1_runtime_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3146,7 +3432,7 @@ func (x *CloseSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSessionResponse.ProtoReflect.Descriptor instead.
 func (*CloseSessionResponse) Descriptor() ([]byte, []int) {
-	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{45}
+	return file_api_runtime_v1_runtime_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *CloseSessionResponse) GetIdentity() *SessionIdentity {
@@ -3263,8 +3549,6 @@ const file_api_runtime_v1_runtime_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x04\x10\x05\"S\n" +
 	"\x17GetSessionStatusRequest\x128\n" +
-	"\bidentity\x18\x01 \x01(\v2\x1c.executor.v1.SessionIdentityR\bidentity\"T\n" +
-	"\x18RenewSessionLeaseRequest\x128\n" +
 	"\bidentity\x18\x01 \x01(\v2\x1c.executor.v1.SessionIdentityR\bidentity\"\x96\x02\n" +
 	"\rSessionStatus\x128\n" +
 	"\bidentity\x18\x01 \x01(\v2\x1c.executor.v1.SessionIdentityR\bidentity\x12/\n" +
@@ -3272,7 +3556,18 @@ const file_api_runtime_v1_runtime_proto_rawDesc = "" +
 	"\x17last_activity_unix_nano\x18\x03 \x01(\x03R\x14lastActivityUnixNano\x12\x1f\n" +
 	"\vfatal_error\x18\x04 \x01(\tR\n" +
 	"fatalError\x12B\n" +
-	"\x1elast_lease_heartbeat_unix_nano\x18\x05 \x01(\x03R\x1alastLeaseHeartbeatUnixNano\"\x8e\x04\n" +
+	"\x1elast_lease_heartbeat_unix_nano\x18\x05 \x01(\x03R\x1alastLeaseHeartbeatUnixNano\"\xa0\x02\n" +
+	"\x15SessionOperationInput\x127\n" +
+	"\x04open\x18\x01 \x01(\v2!.executor.v1.SessionOperationOpenH\x00R\x04open\x12>\n" +
+	"\x06submit\x18\x02 \x01(\v2$.executor.v1.SessionOperationRequestH\x00R\x06submit\x12=\n" +
+	"\x06cancel\x18\x03 \x01(\v2#.executor.v1.SessionOperationCancelH\x00R\x06cancel\x12F\n" +
+	"\theartbeat\x18\x04 \x01(\v2&.executor.v1.SessionOperationHeartbeatH\x00R\theartbeatB\a\n" +
+	"\x05input\"P\n" +
+	"\x14SessionOperationOpen\x128\n" +
+	"\bidentity\x18\x01 \x01(\v2\x1c.executor.v1.SessionIdentityR\bidentity\";\n" +
+	"\x16SessionOperationCancel\x12!\n" +
+	"\foperation_id\x18\x01 \x01(\tR\voperationId\"\x1b\n" +
+	"\x19SessionOperationHeartbeat\"\x81\x04\n" +
 	"\x17SessionOperationRequest\x128\n" +
 	"\bidentity\x18\x01 \x01(\v2\x1c.executor.v1.SessionIdentityR\bidentity\x127\n" +
 	"\acommand\x18\x02 \x01(\v2\x1b.executor.v1.SessionCommandH\x00R\acommand\x12>\n" +
@@ -3283,8 +3578,8 @@ const file_api_runtime_v1_runtime_proto_rawDesc = "" +
 	"deleteFile\x12A\n" +
 	"\vrename_file\x18\x06 \x01(\v2\x1e.executor.v1.SessionFileRenameH\x00R\n" +
 	"renameFile\x12'\n" +
-	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x122\n" +
-	"\x15resume_after_sequence\x18\b \x01(\x03R\x13resumeAfterSequenceB\v\n" +
+	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\x12%\n" +
+	"\x0eafter_sequence\x18\b \x01(\x03R\rafterSequenceB\v\n" +
 	"\toperation\"\x94\x02\n" +
 	"\x0eSessionCommand\x12\x12\n" +
 	"\x04argv\x18\x01 \x03(\tR\x04argv\x12\x14\n" +
@@ -3297,15 +3592,19 @@ const file_api_runtime_v1_runtime_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"U\n" +
 	"\x16SessionOperationResult\x12;\n" +
-	"\acommand\x18\x01 \x01(\v2!.executor.v1.SessionCommandResultR\acommand\"\x8a\x03\n" +
+	"\acommand\x18\x01 \x01(\v2!.executor.v1.SessionCommandResultR\acommand\"\xec\x03\n" +
 	"\x15SessionOperationEvent\x12\x1a\n" +
-	"\bsequence\x18\x01 \x01(\x03R\bsequence\x12C\n" +
+	"\bsequence\x18\x01 \x01(\x03R\bsequence\x12!\n" +
+	"\foperation_id\x18\a \x01(\tR\voperationId\x12=\n" +
+	"\x06opened\x18\b \x01(\v2#.executor.v1.SessionOperationOpenedH\x00R\x06opened\x12C\n" +
 	"\baccepted\x18\x02 \x01(\v2%.executor.v1.SessionOperationAcceptedH\x00R\baccepted\x12=\n" +
 	"\x06output\x18\x03 \x01(\v2#.executor.v1.SessionOperationOutputH\x00R\x06output\x12C\n" +
 	"\bprogress\x18\x04 \x01(\v2%.executor.v1.SessionOperationProgressH\x00R\bprogress\x12C\n" +
 	"\tcompleted\x18\x05 \x01(\v2#.executor.v1.SessionOperationResultH\x00R\tcompleted\x12>\n" +
 	"\x06failed\x18\x06 \x01(\v2$.executor.v1.SessionOperationFailureH\x00R\x06failedB\a\n" +
-	"\x05event\"=\n" +
+	"\x05event\"\\\n" +
+	"\x16SessionOperationOpened\x12B\n" +
+	"\x1elast_lease_heartbeat_unix_nano\x18\x01 \x01(\x03R\x1alastLeaseHeartbeatUnixNano\"=\n" +
 	"\x18SessionOperationAccepted\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\"o\n" +
 	"\x16SessionOperationOutput\x12A\n" +
@@ -3406,12 +3705,11 @@ const file_api_runtime_v1_runtime_proto_rawDesc = "" +
 	"\x10RegisterFunction\x12$.executor.v1.RegisterFunctionRequest\x1a%.executor.v1.RegisterFunctionResponse\x12Y\n" +
 	"\x0eFunctionStatus\x12\".executor.v1.FunctionStatusRequest\x1a#.executor.v1.FunctionStatusResponse\x12Y\n" +
 	"\x0eInvokeFunction\x12\".executor.v1.InvokeFunctionRequest\x1a#.executor.v1.InvokeFunctionResponse\x12e\n" +
-	"\x12UnregisterFunction\x12&.executor.v1.UnregisterFunctionRequest\x1a'.executor.v1.UnregisterFunctionResponse2\x8c\x05\n" +
+	"\x12UnregisterFunction\x12&.executor.v1.UnregisterFunctionRequest\x1a'.executor.v1.UnregisterFunctionResponse2\xb4\x04\n" +
 	"\x0eSessionRuntime\x12R\n" +
 	"\x0fRegisterSession\x12#.executor.v1.RegisterSessionRequest\x1a\x1a.executor.v1.SessionStatus\x12T\n" +
-	"\x10GetSessionStatus\x12$.executor.v1.GetSessionStatusRequest\x1a\x1a.executor.v1.SessionStatus\x12V\n" +
-	"\x11RenewSessionLease\x12%.executor.v1.RenewSessionLeaseRequest\x1a\x1a.executor.v1.SessionStatus\x12d\n" +
-	"\x16StreamSessionOperation\x12$.executor.v1.SessionOperationRequest\x1a\".executor.v1.SessionOperationEvent0\x01\x12\\\n" +
+	"\x10GetSessionStatus\x12$.executor.v1.GetSessionStatusRequest\x1a\x1a.executor.v1.SessionStatus\x12d\n" +
+	"\x16StreamSessionOperation\x12\".executor.v1.SessionOperationInput\x1a\".executor.v1.SessionOperationEvent(\x010\x01\x12\\\n" +
 	"\x0fReadSessionFile\x12#.executor.v1.ReadSessionFileRequest\x1a$.executor.v1.ReadSessionFileResponse\x12_\n" +
 	"\x10ListSessionFiles\x12$.executor.v1.ListSessionFilesRequest\x1a%.executor.v1.ListSessionFilesResponse\x12S\n" +
 	"\fCloseSession\x12 .executor.v1.CloseSessionRequest\x1a!.executor.v1.CloseSessionResponseB9Z7github.com/kruntimes/kruntimes/api/runtime/v1;runtimev1b\x06proto3"
@@ -3429,7 +3727,7 @@ func file_api_runtime_v1_runtime_proto_rawDescGZIP() []byte {
 }
 
 var file_api_runtime_v1_runtime_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_api_runtime_v1_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_api_runtime_v1_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
 var file_api_runtime_v1_runtime_proto_goTypes = []any{
 	(ExecutionState)(0),                // 0: executor.v1.ExecutionState
 	(FunctionRegistrationState)(0),     // 1: executor.v1.FunctionRegistrationState
@@ -3460,40 +3758,44 @@ var file_api_runtime_v1_runtime_proto_goTypes = []any{
 	(*SessionIdentity)(nil),            // 26: executor.v1.SessionIdentity
 	(*RegisterSessionRequest)(nil),     // 27: executor.v1.RegisterSessionRequest
 	(*GetSessionStatusRequest)(nil),    // 28: executor.v1.GetSessionStatusRequest
-	(*RenewSessionLeaseRequest)(nil),   // 29: executor.v1.RenewSessionLeaseRequest
-	(*SessionStatus)(nil),              // 30: executor.v1.SessionStatus
-	(*SessionOperationRequest)(nil),    // 31: executor.v1.SessionOperationRequest
-	(*SessionCommand)(nil),             // 32: executor.v1.SessionCommand
-	(*SessionOperationResult)(nil),     // 33: executor.v1.SessionOperationResult
-	(*SessionOperationEvent)(nil),      // 34: executor.v1.SessionOperationEvent
-	(*SessionOperationAccepted)(nil),   // 35: executor.v1.SessionOperationAccepted
-	(*SessionOperationOutput)(nil),     // 36: executor.v1.SessionOperationOutput
-	(*SessionOperationProgress)(nil),   // 37: executor.v1.SessionOperationProgress
-	(*SessionOperationFailure)(nil),    // 38: executor.v1.SessionOperationFailure
-	(*SessionCommandResult)(nil),       // 39: executor.v1.SessionCommandResult
-	(*ReadSessionFileRequest)(nil),     // 40: executor.v1.ReadSessionFileRequest
-	(*ReadSessionFileResponse)(nil),    // 41: executor.v1.ReadSessionFileResponse
-	(*ListSessionFilesRequest)(nil),    // 42: executor.v1.ListSessionFilesRequest
-	(*SessionFileInfo)(nil),            // 43: executor.v1.SessionFileInfo
-	(*ListSessionFilesResponse)(nil),   // 44: executor.v1.ListSessionFilesResponse
-	(*SessionFileWrite)(nil),           // 45: executor.v1.SessionFileWrite
-	(*SessionDirectoryCreate)(nil),     // 46: executor.v1.SessionDirectoryCreate
-	(*SessionFileDelete)(nil),          // 47: executor.v1.SessionFileDelete
-	(*SessionFileRename)(nil),          // 48: executor.v1.SessionFileRename
-	(*CloseSessionRequest)(nil),        // 49: executor.v1.CloseSessionRequest
-	(*CloseSessionResponse)(nil),       // 50: executor.v1.CloseSessionResponse
-	nil,                                // 51: executor.v1.ExecuteRequest.EnvEntry
-	nil,                                // 52: executor.v1.RegisterFunctionRequest.EnvEntry
-	nil,                                // 53: executor.v1.InvokeFunctionResponse.OutputsEntry
-	nil,                                // 54: executor.v1.RegisterSessionRequest.EnvEntry
-	nil,                                // 55: executor.v1.RegisterSessionRequest.MetadataEntry
-	nil,                                // 56: executor.v1.SessionCommand.EnvEntry
+	(*SessionStatus)(nil),              // 29: executor.v1.SessionStatus
+	(*SessionOperationInput)(nil),      // 30: executor.v1.SessionOperationInput
+	(*SessionOperationOpen)(nil),       // 31: executor.v1.SessionOperationOpen
+	(*SessionOperationCancel)(nil),     // 32: executor.v1.SessionOperationCancel
+	(*SessionOperationHeartbeat)(nil),  // 33: executor.v1.SessionOperationHeartbeat
+	(*SessionOperationRequest)(nil),    // 34: executor.v1.SessionOperationRequest
+	(*SessionCommand)(nil),             // 35: executor.v1.SessionCommand
+	(*SessionOperationResult)(nil),     // 36: executor.v1.SessionOperationResult
+	(*SessionOperationEvent)(nil),      // 37: executor.v1.SessionOperationEvent
+	(*SessionOperationOpened)(nil),     // 38: executor.v1.SessionOperationOpened
+	(*SessionOperationAccepted)(nil),   // 39: executor.v1.SessionOperationAccepted
+	(*SessionOperationOutput)(nil),     // 40: executor.v1.SessionOperationOutput
+	(*SessionOperationProgress)(nil),   // 41: executor.v1.SessionOperationProgress
+	(*SessionOperationFailure)(nil),    // 42: executor.v1.SessionOperationFailure
+	(*SessionCommandResult)(nil),       // 43: executor.v1.SessionCommandResult
+	(*ReadSessionFileRequest)(nil),     // 44: executor.v1.ReadSessionFileRequest
+	(*ReadSessionFileResponse)(nil),    // 45: executor.v1.ReadSessionFileResponse
+	(*ListSessionFilesRequest)(nil),    // 46: executor.v1.ListSessionFilesRequest
+	(*SessionFileInfo)(nil),            // 47: executor.v1.SessionFileInfo
+	(*ListSessionFilesResponse)(nil),   // 48: executor.v1.ListSessionFilesResponse
+	(*SessionFileWrite)(nil),           // 49: executor.v1.SessionFileWrite
+	(*SessionDirectoryCreate)(nil),     // 50: executor.v1.SessionDirectoryCreate
+	(*SessionFileDelete)(nil),          // 51: executor.v1.SessionFileDelete
+	(*SessionFileRename)(nil),          // 52: executor.v1.SessionFileRename
+	(*CloseSessionRequest)(nil),        // 53: executor.v1.CloseSessionRequest
+	(*CloseSessionResponse)(nil),       // 54: executor.v1.CloseSessionResponse
+	nil,                                // 55: executor.v1.ExecuteRequest.EnvEntry
+	nil,                                // 56: executor.v1.RegisterFunctionRequest.EnvEntry
+	nil,                                // 57: executor.v1.InvokeFunctionResponse.OutputsEntry
+	nil,                                // 58: executor.v1.RegisterSessionRequest.EnvEntry
+	nil,                                // 59: executor.v1.RegisterSessionRequest.MetadataEntry
+	nil,                                // 60: executor.v1.SessionCommand.EnvEntry
 }
 var file_api_runtime_v1_runtime_proto_depIdxs = []int32{
-	51, // 0: executor.v1.ExecuteRequest.env:type_name -> executor.v1.ExecuteRequest.EnvEntry
+	55, // 0: executor.v1.ExecuteRequest.env:type_name -> executor.v1.ExecuteRequest.EnvEntry
 	0,  // 1: executor.v1.StatusResponse.state:type_name -> executor.v1.ExecutionState
 	8,  // 2: executor.v1.ListResponse.entries:type_name -> executor.v1.StatusResponse
-	52, // 3: executor.v1.RegisterFunctionRequest.env:type_name -> executor.v1.RegisterFunctionRequest.EnvEntry
+	56, // 3: executor.v1.RegisterFunctionRequest.env:type_name -> executor.v1.RegisterFunctionRequest.EnvEntry
 	17, // 4: executor.v1.RegisterFunctionResponse.registration:type_name -> executor.v1.FunctionRegistration
 	1,  // 5: executor.v1.RegisterFunctionResponse.state:type_name -> executor.v1.FunctionRegistrationState
 	17, // 6: executor.v1.FunctionStatusRequest.registration:type_name -> executor.v1.FunctionRegistration
@@ -3501,75 +3803,78 @@ var file_api_runtime_v1_runtime_proto_depIdxs = []int32{
 	1,  // 8: executor.v1.FunctionStatusResponse.state:type_name -> executor.v1.FunctionRegistrationState
 	17, // 9: executor.v1.InvokeFunctionRequest.registration:type_name -> executor.v1.FunctionRegistration
 	17, // 10: executor.v1.InvokeFunctionResponse.registration:type_name -> executor.v1.FunctionRegistration
-	53, // 11: executor.v1.InvokeFunctionResponse.outputs:type_name -> executor.v1.InvokeFunctionResponse.OutputsEntry
+	57, // 11: executor.v1.InvokeFunctionResponse.outputs:type_name -> executor.v1.InvokeFunctionResponse.OutputsEntry
 	17, // 12: executor.v1.UnregisterFunctionRequest.registration:type_name -> executor.v1.FunctionRegistration
 	17, // 13: executor.v1.UnregisterFunctionResponse.registration:type_name -> executor.v1.FunctionRegistration
 	26, // 14: executor.v1.RegisterSessionRequest.identity:type_name -> executor.v1.SessionIdentity
-	54, // 15: executor.v1.RegisterSessionRequest.env:type_name -> executor.v1.RegisterSessionRequest.EnvEntry
-	55, // 16: executor.v1.RegisterSessionRequest.metadata:type_name -> executor.v1.RegisterSessionRequest.MetadataEntry
+	58, // 15: executor.v1.RegisterSessionRequest.env:type_name -> executor.v1.RegisterSessionRequest.EnvEntry
+	59, // 16: executor.v1.RegisterSessionRequest.metadata:type_name -> executor.v1.RegisterSessionRequest.MetadataEntry
 	26, // 17: executor.v1.GetSessionStatusRequest.identity:type_name -> executor.v1.SessionIdentity
-	26, // 18: executor.v1.RenewSessionLeaseRequest.identity:type_name -> executor.v1.SessionIdentity
-	26, // 19: executor.v1.SessionStatus.identity:type_name -> executor.v1.SessionIdentity
-	2,  // 20: executor.v1.SessionStatus.state:type_name -> executor.v1.SessionState
-	26, // 21: executor.v1.SessionOperationRequest.identity:type_name -> executor.v1.SessionIdentity
-	32, // 22: executor.v1.SessionOperationRequest.command:type_name -> executor.v1.SessionCommand
-	45, // 23: executor.v1.SessionOperationRequest.write_file:type_name -> executor.v1.SessionFileWrite
-	46, // 24: executor.v1.SessionOperationRequest.create_directory:type_name -> executor.v1.SessionDirectoryCreate
-	47, // 25: executor.v1.SessionOperationRequest.delete_file:type_name -> executor.v1.SessionFileDelete
-	48, // 26: executor.v1.SessionOperationRequest.rename_file:type_name -> executor.v1.SessionFileRename
-	56, // 27: executor.v1.SessionCommand.env:type_name -> executor.v1.SessionCommand.EnvEntry
-	39, // 28: executor.v1.SessionOperationResult.command:type_name -> executor.v1.SessionCommandResult
-	35, // 29: executor.v1.SessionOperationEvent.accepted:type_name -> executor.v1.SessionOperationAccepted
-	36, // 30: executor.v1.SessionOperationEvent.output:type_name -> executor.v1.SessionOperationOutput
-	37, // 31: executor.v1.SessionOperationEvent.progress:type_name -> executor.v1.SessionOperationProgress
-	33, // 32: executor.v1.SessionOperationEvent.completed:type_name -> executor.v1.SessionOperationResult
-	38, // 33: executor.v1.SessionOperationEvent.failed:type_name -> executor.v1.SessionOperationFailure
-	3,  // 34: executor.v1.SessionOperationOutput.stream:type_name -> executor.v1.SessionOperationOutputStream
-	4,  // 35: executor.v1.SessionOperationProgress.kind:type_name -> executor.v1.SessionOperationProgressKind
-	26, // 36: executor.v1.ReadSessionFileRequest.identity:type_name -> executor.v1.SessionIdentity
-	26, // 37: executor.v1.ListSessionFilesRequest.identity:type_name -> executor.v1.SessionIdentity
-	43, // 38: executor.v1.ListSessionFilesResponse.entries:type_name -> executor.v1.SessionFileInfo
-	26, // 39: executor.v1.CloseSessionRequest.identity:type_name -> executor.v1.SessionIdentity
-	26, // 40: executor.v1.CloseSessionResponse.identity:type_name -> executor.v1.SessionIdentity
-	5,  // 41: executor.v1.Runtime.Execute:input_type -> executor.v1.ExecuteRequest
-	7,  // 42: executor.v1.Runtime.Status:input_type -> executor.v1.StatusRequest
-	9,  // 43: executor.v1.Runtime.List:input_type -> executor.v1.ListRequest
-	11, // 44: executor.v1.Runtime.Cancel:input_type -> executor.v1.CancelRequest
-	13, // 45: executor.v1.Runtime.Forget:input_type -> executor.v1.ForgetRequest
-	15, // 46: executor.v1.Runtime.Health:input_type -> executor.v1.HealthRequest
-	18, // 47: executor.v1.FunctionRuntime.RegisterFunction:input_type -> executor.v1.RegisterFunctionRequest
-	20, // 48: executor.v1.FunctionRuntime.FunctionStatus:input_type -> executor.v1.FunctionStatusRequest
-	22, // 49: executor.v1.FunctionRuntime.InvokeFunction:input_type -> executor.v1.InvokeFunctionRequest
-	24, // 50: executor.v1.FunctionRuntime.UnregisterFunction:input_type -> executor.v1.UnregisterFunctionRequest
-	27, // 51: executor.v1.SessionRuntime.RegisterSession:input_type -> executor.v1.RegisterSessionRequest
-	28, // 52: executor.v1.SessionRuntime.GetSessionStatus:input_type -> executor.v1.GetSessionStatusRequest
-	29, // 53: executor.v1.SessionRuntime.RenewSessionLease:input_type -> executor.v1.RenewSessionLeaseRequest
-	31, // 54: executor.v1.SessionRuntime.StreamSessionOperation:input_type -> executor.v1.SessionOperationRequest
-	40, // 55: executor.v1.SessionRuntime.ReadSessionFile:input_type -> executor.v1.ReadSessionFileRequest
-	42, // 56: executor.v1.SessionRuntime.ListSessionFiles:input_type -> executor.v1.ListSessionFilesRequest
-	49, // 57: executor.v1.SessionRuntime.CloseSession:input_type -> executor.v1.CloseSessionRequest
-	6,  // 58: executor.v1.Runtime.Execute:output_type -> executor.v1.ExecuteResponse
-	8,  // 59: executor.v1.Runtime.Status:output_type -> executor.v1.StatusResponse
-	10, // 60: executor.v1.Runtime.List:output_type -> executor.v1.ListResponse
-	12, // 61: executor.v1.Runtime.Cancel:output_type -> executor.v1.CancelResponse
-	14, // 62: executor.v1.Runtime.Forget:output_type -> executor.v1.ForgetResponse
-	16, // 63: executor.v1.Runtime.Health:output_type -> executor.v1.HealthResponse
-	19, // 64: executor.v1.FunctionRuntime.RegisterFunction:output_type -> executor.v1.RegisterFunctionResponse
-	21, // 65: executor.v1.FunctionRuntime.FunctionStatus:output_type -> executor.v1.FunctionStatusResponse
-	23, // 66: executor.v1.FunctionRuntime.InvokeFunction:output_type -> executor.v1.InvokeFunctionResponse
-	25, // 67: executor.v1.FunctionRuntime.UnregisterFunction:output_type -> executor.v1.UnregisterFunctionResponse
-	30, // 68: executor.v1.SessionRuntime.RegisterSession:output_type -> executor.v1.SessionStatus
-	30, // 69: executor.v1.SessionRuntime.GetSessionStatus:output_type -> executor.v1.SessionStatus
-	30, // 70: executor.v1.SessionRuntime.RenewSessionLease:output_type -> executor.v1.SessionStatus
-	34, // 71: executor.v1.SessionRuntime.StreamSessionOperation:output_type -> executor.v1.SessionOperationEvent
-	41, // 72: executor.v1.SessionRuntime.ReadSessionFile:output_type -> executor.v1.ReadSessionFileResponse
-	44, // 73: executor.v1.SessionRuntime.ListSessionFiles:output_type -> executor.v1.ListSessionFilesResponse
-	50, // 74: executor.v1.SessionRuntime.CloseSession:output_type -> executor.v1.CloseSessionResponse
-	58, // [58:75] is the sub-list for method output_type
-	41, // [41:58] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	26, // 18: executor.v1.SessionStatus.identity:type_name -> executor.v1.SessionIdentity
+	2,  // 19: executor.v1.SessionStatus.state:type_name -> executor.v1.SessionState
+	31, // 20: executor.v1.SessionOperationInput.open:type_name -> executor.v1.SessionOperationOpen
+	34, // 21: executor.v1.SessionOperationInput.submit:type_name -> executor.v1.SessionOperationRequest
+	32, // 22: executor.v1.SessionOperationInput.cancel:type_name -> executor.v1.SessionOperationCancel
+	33, // 23: executor.v1.SessionOperationInput.heartbeat:type_name -> executor.v1.SessionOperationHeartbeat
+	26, // 24: executor.v1.SessionOperationOpen.identity:type_name -> executor.v1.SessionIdentity
+	26, // 25: executor.v1.SessionOperationRequest.identity:type_name -> executor.v1.SessionIdentity
+	35, // 26: executor.v1.SessionOperationRequest.command:type_name -> executor.v1.SessionCommand
+	49, // 27: executor.v1.SessionOperationRequest.write_file:type_name -> executor.v1.SessionFileWrite
+	50, // 28: executor.v1.SessionOperationRequest.create_directory:type_name -> executor.v1.SessionDirectoryCreate
+	51, // 29: executor.v1.SessionOperationRequest.delete_file:type_name -> executor.v1.SessionFileDelete
+	52, // 30: executor.v1.SessionOperationRequest.rename_file:type_name -> executor.v1.SessionFileRename
+	60, // 31: executor.v1.SessionCommand.env:type_name -> executor.v1.SessionCommand.EnvEntry
+	43, // 32: executor.v1.SessionOperationResult.command:type_name -> executor.v1.SessionCommandResult
+	38, // 33: executor.v1.SessionOperationEvent.opened:type_name -> executor.v1.SessionOperationOpened
+	39, // 34: executor.v1.SessionOperationEvent.accepted:type_name -> executor.v1.SessionOperationAccepted
+	40, // 35: executor.v1.SessionOperationEvent.output:type_name -> executor.v1.SessionOperationOutput
+	41, // 36: executor.v1.SessionOperationEvent.progress:type_name -> executor.v1.SessionOperationProgress
+	36, // 37: executor.v1.SessionOperationEvent.completed:type_name -> executor.v1.SessionOperationResult
+	42, // 38: executor.v1.SessionOperationEvent.failed:type_name -> executor.v1.SessionOperationFailure
+	3,  // 39: executor.v1.SessionOperationOutput.stream:type_name -> executor.v1.SessionOperationOutputStream
+	4,  // 40: executor.v1.SessionOperationProgress.kind:type_name -> executor.v1.SessionOperationProgressKind
+	26, // 41: executor.v1.ReadSessionFileRequest.identity:type_name -> executor.v1.SessionIdentity
+	26, // 42: executor.v1.ListSessionFilesRequest.identity:type_name -> executor.v1.SessionIdentity
+	47, // 43: executor.v1.ListSessionFilesResponse.entries:type_name -> executor.v1.SessionFileInfo
+	26, // 44: executor.v1.CloseSessionRequest.identity:type_name -> executor.v1.SessionIdentity
+	26, // 45: executor.v1.CloseSessionResponse.identity:type_name -> executor.v1.SessionIdentity
+	5,  // 46: executor.v1.Runtime.Execute:input_type -> executor.v1.ExecuteRequest
+	7,  // 47: executor.v1.Runtime.Status:input_type -> executor.v1.StatusRequest
+	9,  // 48: executor.v1.Runtime.List:input_type -> executor.v1.ListRequest
+	11, // 49: executor.v1.Runtime.Cancel:input_type -> executor.v1.CancelRequest
+	13, // 50: executor.v1.Runtime.Forget:input_type -> executor.v1.ForgetRequest
+	15, // 51: executor.v1.Runtime.Health:input_type -> executor.v1.HealthRequest
+	18, // 52: executor.v1.FunctionRuntime.RegisterFunction:input_type -> executor.v1.RegisterFunctionRequest
+	20, // 53: executor.v1.FunctionRuntime.FunctionStatus:input_type -> executor.v1.FunctionStatusRequest
+	22, // 54: executor.v1.FunctionRuntime.InvokeFunction:input_type -> executor.v1.InvokeFunctionRequest
+	24, // 55: executor.v1.FunctionRuntime.UnregisterFunction:input_type -> executor.v1.UnregisterFunctionRequest
+	27, // 56: executor.v1.SessionRuntime.RegisterSession:input_type -> executor.v1.RegisterSessionRequest
+	28, // 57: executor.v1.SessionRuntime.GetSessionStatus:input_type -> executor.v1.GetSessionStatusRequest
+	30, // 58: executor.v1.SessionRuntime.StreamSessionOperation:input_type -> executor.v1.SessionOperationInput
+	44, // 59: executor.v1.SessionRuntime.ReadSessionFile:input_type -> executor.v1.ReadSessionFileRequest
+	46, // 60: executor.v1.SessionRuntime.ListSessionFiles:input_type -> executor.v1.ListSessionFilesRequest
+	53, // 61: executor.v1.SessionRuntime.CloseSession:input_type -> executor.v1.CloseSessionRequest
+	6,  // 62: executor.v1.Runtime.Execute:output_type -> executor.v1.ExecuteResponse
+	8,  // 63: executor.v1.Runtime.Status:output_type -> executor.v1.StatusResponse
+	10, // 64: executor.v1.Runtime.List:output_type -> executor.v1.ListResponse
+	12, // 65: executor.v1.Runtime.Cancel:output_type -> executor.v1.CancelResponse
+	14, // 66: executor.v1.Runtime.Forget:output_type -> executor.v1.ForgetResponse
+	16, // 67: executor.v1.Runtime.Health:output_type -> executor.v1.HealthResponse
+	19, // 68: executor.v1.FunctionRuntime.RegisterFunction:output_type -> executor.v1.RegisterFunctionResponse
+	21, // 69: executor.v1.FunctionRuntime.FunctionStatus:output_type -> executor.v1.FunctionStatusResponse
+	23, // 70: executor.v1.FunctionRuntime.InvokeFunction:output_type -> executor.v1.InvokeFunctionResponse
+	25, // 71: executor.v1.FunctionRuntime.UnregisterFunction:output_type -> executor.v1.UnregisterFunctionResponse
+	29, // 72: executor.v1.SessionRuntime.RegisterSession:output_type -> executor.v1.SessionStatus
+	29, // 73: executor.v1.SessionRuntime.GetSessionStatus:output_type -> executor.v1.SessionStatus
+	37, // 74: executor.v1.SessionRuntime.StreamSessionOperation:output_type -> executor.v1.SessionOperationEvent
+	45, // 75: executor.v1.SessionRuntime.ReadSessionFile:output_type -> executor.v1.ReadSessionFileResponse
+	48, // 76: executor.v1.SessionRuntime.ListSessionFiles:output_type -> executor.v1.ListSessionFilesResponse
+	54, // 77: executor.v1.SessionRuntime.CloseSession:output_type -> executor.v1.CloseSessionResponse
+	62, // [62:78] is the sub-list for method output_type
+	46, // [46:62] is the sub-list for method input_type
+	46, // [46:46] is the sub-list for extension type_name
+	46, // [46:46] is the sub-list for extension extendee
+	0,  // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_api_runtime_v1_runtime_proto_init() }
@@ -3577,14 +3882,21 @@ func file_api_runtime_v1_runtime_proto_init() {
 	if File_api_runtime_v1_runtime_proto != nil {
 		return
 	}
-	file_api_runtime_v1_runtime_proto_msgTypes[26].OneofWrappers = []any{
+	file_api_runtime_v1_runtime_proto_msgTypes[25].OneofWrappers = []any{
+		(*SessionOperationInput_Open)(nil),
+		(*SessionOperationInput_Submit)(nil),
+		(*SessionOperationInput_Cancel)(nil),
+		(*SessionOperationInput_Heartbeat)(nil),
+	}
+	file_api_runtime_v1_runtime_proto_msgTypes[29].OneofWrappers = []any{
 		(*SessionOperationRequest_Command)(nil),
 		(*SessionOperationRequest_WriteFile)(nil),
 		(*SessionOperationRequest_CreateDirectory)(nil),
 		(*SessionOperationRequest_DeleteFile)(nil),
 		(*SessionOperationRequest_RenameFile)(nil),
 	}
-	file_api_runtime_v1_runtime_proto_msgTypes[29].OneofWrappers = []any{
+	file_api_runtime_v1_runtime_proto_msgTypes[32].OneofWrappers = []any{
+		(*SessionOperationEvent_Opened)(nil),
 		(*SessionOperationEvent_Accepted)(nil),
 		(*SessionOperationEvent_Output)(nil),
 		(*SessionOperationEvent_Progress)(nil),
@@ -3597,7 +3909,7 @@ func file_api_runtime_v1_runtime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_runtime_v1_runtime_proto_rawDesc), len(file_api_runtime_v1_runtime_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   52,
+			NumMessages:   56,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

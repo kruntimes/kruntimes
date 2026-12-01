@@ -163,6 +163,15 @@ runtimed:
     # Bounds how long runtimed waits for the Runtime Server to finish closing a
     # session after cancelling in-flight work.
     closeTimeout: 5s
+    # Terminal Session operation journals are retained for replay. 0 disables
+    # TTL pruning.
+    journalTerminalTTL: 0s
+    # Keep at most this many terminal journals per Session Run. 0 disables
+    # count pruning.
+    journalMaxTerminalPerRun: 0
+    # How often to prune terminal journals. 0 falls back to 1m when a limit is
+    # configured.
+    journalGCInterval: 1m
 
 workspace:
   emptyDir:

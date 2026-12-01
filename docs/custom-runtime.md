@@ -205,16 +205,18 @@ work.
 
 ### Session Process Termination
 
-When implementing `SessionRuntime`, cancellation of an
-`StreamSessionOperation` context must stop the active operation and its child
-process tree. The Runtime Server must use a bounded graceful-termination period
-before forcefully ending processes that do not exit. This is a backend-specific
-implementation contract. Built-in Bash and Python Runtime images expose Helm
-values for their own command-line flags; a custom Runtime must document and
-configure its own behavior in its Pod template. runtimed does not inject a
-generic process-termination argument into custom images. Keep that period short
-enough that `CloseSession` can return within
-`runtimed.session.closeTimeout`.
+When implementing `SessionRuntime`, a `cancel` input frame (or cancellation of
+the stream or handler context) must stop the active operation and its child
+process tree. Cancelling one operation must not close the shared Session stream;
+the Runtime Server must remain ready for the next `submit`. `CloseSession` must
+cancel the active operation and terminate the Session stream. The Runtime Server
+must use a bounded graceful-termination period before forcefully ending
+processes that do not exit. This is a backend-specific implementation contract.
+Built-in Bash and Python Runtime images expose Helm values for their own
+command-line flags; a custom Runtime must document and configure its own
+behavior in its Pod template. runtimed does not inject a generic
+process-termination argument into custom images. Keep that period short enough
+that `CloseSession` can return within `runtimed.session.closeTimeout`.
 
 ## Workspace and Data Paths
 

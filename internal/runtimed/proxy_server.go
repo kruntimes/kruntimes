@@ -12,6 +12,7 @@ import (
 
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
 	"github.com/kruntimes/kruntimes/internal/artifact"
+	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 )
 
 // StartRuntimeProxyServer starts the gRPC proxies exposed by runtimed on addr.
@@ -25,7 +26,8 @@ func StartRuntimeProxyServer(
 	apiWriter client.Client,
 	apiReader, sessionReader client.Reader,
 	store artifact.Store,
-	operations *SessionOperationQueue,
+	operationQueue *session.OperationQueue,
+	journalRetention session.JournalRetention,
 	functionController *Controller,
 	runtimeNamespace,
 	runtimeName,
@@ -38,6 +40,11 @@ func StartRuntimeProxyServer(
 		}
 		listenerReady <- err
 		listenerReady = nil
+	}
+	if operationQueue == nil {
+		err := fmt.Errorf("Session operation queue is required")
+		notifyReady(err)
+		return err
 	}
 	_, statusPort, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -64,11 +71,13 @@ func StartRuntimeProxyServer(
 		runtimeName,
 		podName,
 		statusPort,
+		operationQueue,
 	)
-	if operations != nil {
-		sessionProxy.operations = operations
-	}
-	sessionProxy.operationStore = newSessionOperationStore(apiWriter, apiReader)
+	sessionProxy.operationStore = session.NewOperationStore(
+		session.NewConfigMapJournalBackend(apiWriter, apiReader, runtimeNamespace),
+		journalRetention,
+	)
+	go sessionProxy.operationStore.RunJournalRetention(ctx)
 	pb.RegisterSessionRuntimeServer(srv, sessionProxy)
 	pb.RegisterFunctionRuntimeServer(srv, newFunctionRuntimeProxy(
 		sessionReader,

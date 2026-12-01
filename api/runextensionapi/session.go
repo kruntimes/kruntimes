@@ -18,12 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-const (
-	sessionFrameTypeSend      = "send"
-	sessionFrameTypeCancel    = "cancel"
-	sessionFrameTypeHeartbeat = "heartbeat"
-	sessionEventBufferSize    = 64
-)
+const sessionEventBufferSize = 64
 
 // SessionsInterface exposes Session operations and Session workspace files.
 type SessionsInterface struct {
@@ -250,10 +245,7 @@ func (s SessionsInterface) ReadFile(ctx context.Context, namespace, runName, pat
 	if err != nil {
 		return nil, false, err
 	}
-	var response struct {
-		Contents  []byte `json:"contents"`
-		Truncated bool   `json:"truncated"`
-	}
+	var response SessionFileContents
 	if err := decodeResponse(body, &response); err != nil {
 		return nil, false, err
 	}
@@ -299,12 +291,6 @@ type SessionExecutor struct {
 
 	heartbeatStop chan struct{}
 	heartbeatDone chan struct{}
-}
-
-type sessionSendFrame struct {
-	Type           string    `json:"type"`
-	Operation      Operation `json:"operation"`
-	IdempotencyKey string    `json:"idempotencyKey,omitempty"`
 }
 
 // Receive returns the ordered event stream. The channel closes when the
@@ -356,7 +342,7 @@ func (s *SessionExecutor) Send(ctx context.Context, operation Operation, idempot
 	if len(idempotencyKey) > 1 {
 		return "", errors.New("at most one Session idempotency key is allowed")
 	}
-	frame := sessionSendFrame{Type: sessionFrameTypeSend, Operation: operation}
+	frame := SessionConnectionFrame{Type: SessionFrameTypeSend, Operation: &operation}
 	if len(idempotencyKey) == 1 {
 		frame.IdempotencyKey = idempotencyKey[0]
 	}
@@ -421,10 +407,7 @@ func (s *SessionExecutor) Cancel(ctx context.Context, operationID string) error 
 	if closed || active == "" || active != operationID {
 		return errors.New("Session operation is not active")
 	}
-	payload, err := json.Marshal(struct {
-		Type        string `json:"type"`
-		OperationID string `json:"operationID"`
-	}{Type: sessionFrameTypeCancel, OperationID: operationID})
+	payload, err := json.Marshal(SessionConnectionFrame{Type: SessionFrameTypeCancel, OperationID: operationID})
 	if err != nil {
 		return fmt.Errorf("encode Session cancellation: %w", err)
 	}
@@ -522,9 +505,7 @@ func (s *SessionExecutor) writeHeartbeat() error {
 		return err
 	}
 	defer s.connection.SetWriteDeadline(time.Time{})
-	if err := s.connection.WriteJSON(struct {
-		Type string `json:"type"`
-	}{Type: sessionFrameTypeHeartbeat}); err != nil {
+	if err := s.connection.WriteJSON(SessionConnectionFrame{Type: SessionFrameTypeHeartbeat}); err != nil {
 		return fmt.Errorf("send Session heartbeat: %w", err)
 	}
 	return nil
@@ -546,7 +527,7 @@ func (s *SessionExecutor) readLoop() {
 			s.stateMu.Unlock()
 			return
 		}
-		if event.Type == "accepted" {
+		if event.Type == OperationEventTypeAccepted {
 			if event.Accepted != nil {
 				s.stateMu.Lock()
 				s.active = event.Accepted.OperationID
