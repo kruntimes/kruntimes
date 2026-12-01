@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -19,6 +20,8 @@ import (
 )
 
 const (
+	sessionInputShell   = "shell"
+	sessionInputStdin   = "stdin"
 	sessionOutputText   = "text"
 	sessionOutputNDJSON = "ndjson"
 )
@@ -57,19 +60,49 @@ func newSessionExecCmd(getter genericclioptions.RESTClientGetter) *cobra.Command
 }
 
 func newSessionAttachCmd(getter genericclioptions.RESTClientGetter) *cobra.Command {
-	var output, input string
+	options := sessionAttachInput{}
+	var output string
+	var env []string
+	var timeout time.Duration
 	var showEvents bool
 	command := &cobra.Command{
-		Use:          "attach <run>",
-		Short:        "Submit commands to an existing Session Run, one line at a time.",
-		Args:         cobra.ExactArgs(1),
+		Use:          "attach <run> [-- <command> [args...]]",
+		Short:        "Submit operations to an existing Session Run, one line at a time.",
 		SilenceUsage: true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			runArgs := len(args)
+			if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+				runArgs = dash
+			}
+			if runArgs != 1 {
+				return errors.New("expected a Run name, followed by optional command arguments after --")
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateSessionOutput(output); err != nil {
 				return err
 			}
-			if input != "command" && input != sessionOutputNDJSON {
-				return fmt.Errorf("unsupported Session input %q: use command or ndjson", input)
+			flags := cmd.Flags()
+			switch options.format {
+			case sessionInputShell, sessionInputStdin:
+			case sessionOutputNDJSON:
+				if len(args) > 1 || flags.Changed("env") ||
+					flags.Changed("working-directory") || flags.Changed("timeout") {
+					return errors.New("--input ndjson takes command fields from each input line")
+				}
+			default:
+				return fmt.Errorf("unsupported Session input %q: use shell, stdin, or ndjson", options.format)
+			}
+			options.command.Argv = args[1:]
+			options.command.TimeoutMillis = timeout.Milliseconds()
+			options.command.Env = make(map[string]string, len(env))
+			for _, entry := range env {
+				key, value, ok := strings.Cut(entry, "=")
+				if !ok || key == "" {
+					return errors.New("--env expects KEY=VALUE")
+				}
+				options.command.Env[key] = value
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
@@ -78,11 +111,14 @@ func newSessionAttachCmd(getter genericclioptions.RESTClientGetter) *cobra.Comma
 				return err
 			}
 			defer closeSession()
-			return attachSession(ctx, session, args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), input, output, showEvents)
+			return attachSession(ctx, session, args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), options, output, showEvents)
 		},
 	}
 	command.Flags().StringVarP(&output, "output", "o", sessionOutputText, "Event output: text or ndjson")
-	command.Flags().StringVar(&input, "input", "command", "Input lines: command text or ndjson operations")
+	command.Flags().StringVar(&options.format, "input", sessionInputShell, "Input format: shell, stdin, or ndjson")
+	command.Flags().StringVar(&options.command.WorkingDirectory, "working-directory", "", "Workspace-relative working directory for every command")
+	command.Flags().StringArrayVar(&env, "env", nil, "Environment variable for every command (KEY=VALUE, repeatable)")
+	command.Flags().DurationVar(&timeout, "timeout", 0, "Timeout for every command (for example, 5s)")
 	command.Flags().BoolVar(&showEvents, "show-events", false, "Show Session operation IDs, progress, and completion messages in text output")
 	return command
 }
@@ -114,7 +150,12 @@ func openKRTSession(ctx context.Context, getter genericclioptions.RESTClientGett
 	return session, func() { _ = session.Close() }, nil
 }
 
-func attachSession(ctx context.Context, session *sandbox.Session, runName string, input io.Reader, stdout, stderr io.Writer, inputFormat, outputFormat string, showEvents bool) error {
+type sessionAttachInput struct {
+	format  string
+	command sandbox.Command
+}
+
+func attachSession(ctx context.Context, session *sandbox.Session, runName string, input io.Reader, stdout, stderr io.Writer, options sessionAttachInput, outputFormat string, showEvents bool) error {
 	type scannedLine struct {
 		value string
 		err   error
@@ -162,16 +203,23 @@ func attachSession(ctx context.Context, session *sandbox.Session, runName string
 		if line.err != nil {
 			return fmt.Errorf("read Session input: %w", line.err)
 		}
-		if strings.TrimSpace(line.value) == "" {
+		if options.format == sessionOutputNDJSON && strings.TrimSpace(line.value) == "" {
 			continue
 		}
 		var operation sandbox.Operation
-		if inputFormat == sessionOutputNDJSON {
+		switch options.format {
+		case sessionOutputNDJSON:
 			if err := json.Unmarshal([]byte(line.value), &operation); err != nil {
 				return fmt.Errorf("decode Session operation: %w", err)
 			}
-		} else {
-			operation.Command = &sandbox.Command{Shell: line.value}
+		case sessionInputStdin:
+			command := options.command
+			command.Stdin = []byte(line.value)
+			operation.Command = &command
+		case sessionInputShell:
+			command := options.command
+			command.Shell = line.value
+			operation.Command = &command
 		}
 		if err := runSessionOperation(ctx, session, operation, outputFormat, showEvents, stdout, stderr); err != nil {
 			if ctx.Err() != nil || !isSessionOperationFailure(err) {

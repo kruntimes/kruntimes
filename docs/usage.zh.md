@@ -55,6 +55,36 @@ spec:
 
 scheduler 会 watch Pending Runs，并将它们分配到同一 namespace 内健康的 Runtime Pods。
 
+## 用 krt 向 Session Run 发送输入
+
+`krt session attach` 连接到已处于 `Ready` 状态的 Session Run，并逐行提交输入。
+每行生成一个独立的请求。两种文本输入格式都会去掉行尾换行，保留其他空白字符，
+空行也会提交。
+
+| 输入格式 | 每行填入的字段 |
+| --- | --- |
+| `--input shell`（默认） | `command.shell` |
+| `--input stdin` | `command.stdin` |
+
+```bash
+krt session attach my-session --input shell
+krt session attach my-session --input stdin
+```
+
+只指定输入格式时，其他命令字段可以留空，由 runtime 决定如何处理请求。
+如果 runtime 需要指定可执行程序，把命令和参数放在 `--` 后面，填入 `command.argv`。
+例如，可以让 bash runtime 用 `cat` 读取每条请求的 stdin。
+
+```bash
+printf '%s\n' 'hello' |
+  krt session attach shell-session --input stdin -- cat -n
+```
+
+使用 `--env KEY=VALUE`（可重复）、`--working-directory PATH` 或 `--timeout 5s`
+可为每条请求设置相同字段。如果需要逐行指定不同字段，使用 `--input ndjson`，
+每行提交一个完整的 JSON 操作。其中 `command.stdin` 使用 Base64 编码。
+加上 `--output ndjson` 可按行输出 JSON 事件。
+
 ## 使用环境变量
 
 ```yaml
