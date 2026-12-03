@@ -115,7 +115,8 @@ runtimed validates the Run assignment and reads the persisted journal directly.
 | `GET /operations/events?operationID=…&afterSequence=…&throughSequence=…` | One page of events after the lower bound and through the upper bound. |
 
 Use the listing's `lastSequence` as `throughSequence` to keep replay bounded
-while an operation continues. The Session WebSocket serves live execution.
+while an operation continues. `krt session attach --history=all` uses these
+routes before reading new input. The Session WebSocket serves live execution.
 
 ```text
 wss://<kubernetes-api>/apis/sessions.kruntimes.io/v1alpha1/namespaces/{namespace}/runs/{name}/session

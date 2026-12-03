@@ -46,11 +46,15 @@ func newSessionExecCmd(getter genericclioptions.RESTClientGetter) *cobra.Command
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			session, closeSession, err := openKRTSession(ctx, getter, args[0])
+			opened, err := openKRTSandbox(ctx, getter, args[0])
 			if err != nil {
 				return err
 			}
-			defer closeSession()
+			session, err := opened.OpenSession(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = session.Close() }()
 			return runSessionOperation(ctx, session, sandbox.Operation{Command: &sandbox.Command{Argv: args[1:]}}, output, showEvents, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
@@ -62,6 +66,7 @@ func newSessionExecCmd(getter genericclioptions.RESTClientGetter) *cobra.Command
 func newSessionAttachCmd(getter genericclioptions.RESTClientGetter) *cobra.Command {
 	options := sessionAttachInput{}
 	var output string
+	var history string
 	var env []string
 	var timeout time.Duration
 	var showEvents bool
@@ -82,6 +87,9 @@ func newSessionAttachCmd(getter genericclioptions.RESTClientGetter) *cobra.Comma
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateSessionOutput(output); err != nil {
 				return err
+			}
+			if history != "none" && history != "all" {
+				return fmt.Errorf("unsupported Session history %q: use none or all", history)
 			}
 			flags := cmd.Flags()
 			switch options.format {
@@ -106,16 +114,26 @@ func newSessionAttachCmd(getter genericclioptions.RESTClientGetter) *cobra.Comma
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			session, closeSession, err := openKRTSession(ctx, getter, args[0])
+			opened, err := openKRTSandbox(ctx, getter, args[0])
 			if err != nil {
 				return err
 			}
-			defer closeSession()
+			session, err := opened.OpenSession(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = session.Close() }()
+			if history == "all" {
+				if err := replaySessionHistory(ctx, opened, output, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
+					return err
+				}
+			}
 			return attachSession(ctx, session, args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), options, output, showEvents)
 		},
 	}
 	command.Flags().StringVarP(&output, "output", "o", sessionOutputText, "Event output: text or ndjson")
 	command.Flags().StringVar(&options.format, "input", sessionInputShell, "Input format: shell, stdin, or ndjson")
+	command.Flags().StringVar(&history, "history", "none", "Replay retained Session operation history before reading input: none or all")
 	command.Flags().StringVar(&options.command.WorkingDirectory, "working-directory", "", "Workspace-relative working directory for every command")
 	command.Flags().StringArrayVar(&env, "env", nil, "Environment variable for every command (KEY=VALUE, repeatable)")
 	command.Flags().DurationVar(&timeout, "timeout", 0, "Timeout for every command (for example, 5s)")
@@ -130,24 +148,16 @@ func validateSessionOutput(output string) error {
 	return nil
 }
 
-func openKRTSession(ctx context.Context, getter genericclioptions.RESTClientGetter, runName string) (*sandbox.Session, func(), error) {
+func openKRTSandbox(ctx context.Context, getter genericclioptions.RESTClientGetter, runName string) (*sandbox.Sandbox, error) {
 	config, err := restConfigFromConfig(getter)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	client, err := sandbox.NewFromRESTConfig(config, sandbox.Config{})
 	if err != nil {
-		return nil, nil, fmt.Errorf("configure Session client: %w", err)
+		return nil, fmt.Errorf("configure Session client: %w", err)
 	}
-	opened, err := client.Open(ctx, namespaceFromConfig(getter), runName)
-	if err != nil {
-		return nil, nil, err
-	}
-	session, err := opened.OpenSession(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return session, func() { _ = session.Close() }, nil
+	return client.Open(ctx, namespaceFromConfig(getter), runName)
 }
 
 type sessionAttachInput struct {

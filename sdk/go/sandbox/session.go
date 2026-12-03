@@ -13,6 +13,40 @@ import (
 // the Sandbox or release Runtime capacity.
 type Session = runextensionapi.SessionExecutor
 
+// SessionOperationSummary describes one retained operation at listing time.
+type SessionOperationSummary = runextensionapi.SessionOperationSummary
+
+// SessionOperationPage contains one page of retained operation summaries.
+type SessionOperationPage = runextensionapi.SessionOperationPage
+
+// SessionOperationEvents contains one page of retained events.
+type SessionOperationEvents = runextensionapi.SessionOperationEvents
+
+// ListOperations returns one page of the opened Sandbox's retained operations.
+func (s *Sandbox) ListOperations(ctx context.Context, pageToken string) (*SessionOperationPage, error) {
+	if s == nil || s.client == nil || s.run == nil {
+		return nil, &StateError{Message: "Sandbox is not available"}
+	}
+	return s.client.extension.Sessions().ListOperations(ctx, s.run.Namespace, s.run.Name, runextensionapi.ListSessionOperationsOptions{
+		RunUID: string(s.run.UID), PageToken: pageToken,
+	})
+}
+
+// ReadOperationEvents returns one page through the last sequence seen when the
+// operation was listed. Pass the page's NextSequence to continue reading.
+func (s *Sandbox) ReadOperationEvents(ctx context.Context, operation SessionOperationSummary, afterSequence int64) (*SessionOperationEvents, error) {
+	if s == nil || s.client == nil || s.run == nil {
+		return nil, &StateError{Message: "Sandbox is not available"}
+	}
+	if operation.LastSequence == 0 {
+		return &SessionOperationEvents{Events: []OperationEvent{}}, nil
+	}
+	return s.client.extension.Sessions().ReadOperationEvents(ctx, s.run.Namespace, s.run.Name, operation.OperationID, runextensionapi.ReadSessionOperationEventsOptions{
+		RunUID: string(s.run.UID), OperationUID: operation.UID,
+		AfterSequence: afterSequence, ThroughSequence: operation.LastSequence,
+	})
+}
+
 // OpenSession opens a persistent, authenticated connection to this ready
 // Sandbox through the Kubernetes aggregated Session API. It does not create a
 // Run or acquire capacity.

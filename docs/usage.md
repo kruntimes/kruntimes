@@ -127,7 +127,16 @@ Output events contain base64-encoded `data` fields, as in the gateway wire
 format. The default text view writes command output as it arrives and reports
 command failures. Use `--show-events` with `exec` or `attach` to see operation
 IDs, progress, and completion messages. NDJSON output always includes every
-event. Ctrl-C requests cancellation of the active operation before closing the
+event.
+
+Use `krt session attach <run> --history=all` to replay retained operations
+before reading input. Operations appear in creation order. Replay shows the
+events already recorded when the history was listed, including for incomplete
+operations. NDJSON adds a `history_operation` summary per operation and includes
+`historical: true` and `operationID` on every history record. Historical failures
+are displayed without affecting the exit status of the current attach.
+
+Ctrl-C requests cancellation of the active operation before closing the
 connection. Session commands connect to the Kubernetes API server using the
 current kubeconfig, then stream through the `sessions.kruntimes.io` aggregated
 API. The caller needs `get` on the named `kruntimes.io/runs` resource and

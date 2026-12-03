@@ -85,6 +85,11 @@ printf '%s\n' 'hello' |
 每行提交一个完整的 JSON 操作。其中 `command.stdin` 使用 Base64 编码。
 加上 `--output ndjson` 可按行输出 JSON 事件。
 
+使用 `krt session attach <run> --history=all` 可以在读取输入前，按创建时间回放仍保留的
+Operation。对于尚未结束的 Operation，回放只显示列出历史时已经记录的事件。NDJSON 会为每个
+Operation 输出一条 `history_operation` 摘要，每条历史记录都带 `historical: true` 和
+`operationID`。历史中的失败会显示出来，不影响本次 attach 的退出状态。
+
 ## 使用环境变量
 
 ```yaml
