@@ -80,6 +80,12 @@ make test-sdk-python
 UV_CACHE_DIR=/tmp/kruntimes-uv-cache uv build --directory sdk/python
 ```
 
+Pi Agent Runtime 通过本地 gRPC 和 fake engine 测试流式进度、取消和连接复用：
+
+```bash
+make test-agent-runtime
+```
+
 ## E2E 测试
 
 ```bash

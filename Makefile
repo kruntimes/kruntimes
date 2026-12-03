@@ -7,6 +7,7 @@ IMG_CONSOLE ?= kruntimes-console:latest
 IMG_BASH_RUNTIME ?= kruntimes-bash-runtime:latest
 IMG_PYTHON_RUNTIME ?= kruntimes-python-runtime:latest
 IMG_DIAGNOSIS_RUNTIME ?= kruntimes-diagnosis-runtime:latest
+IMG_PI_AGENT_RUNTIME ?= kruntimes-pi-agent-runtime:latest
 
 # ENVTEST_K8S_VERSION refers to the version of k8s to use for envtest
 ENVTEST_K8S_VERSION = 1.32
@@ -131,6 +132,11 @@ test-integration-run: test-integration-test-required test-integration ## Run one
 test-sdk-python: ## Run Python Sandbox SDK and diagnosis agent unit tests.
 	PYTHONPATH=sdk/python/src python3 -m unittest discover -s sdk/python/tests -v
 	PYTHONPATH=sdk/python/src:demo/kubernetes-diagnosis-agent python3 -m unittest discover -s demo/kubernetes-diagnosis-agent/tests -v
+
+.PHONY: test-agent-runtime
+test-agent-runtime: ## Run Pi Agent Runtime tests.
+	npm --prefix demo/pi-agent-runtime/runtime ci --ignore-scripts
+	npm --prefix demo/pi-agent-runtime/runtime test
 
 .PHONY: test-race
 test-race: generate manifests proto ## Run focused Go race-detector coverage for runtime and control-plane packages.
@@ -410,6 +416,10 @@ docker-build-diagnosis-runtime: docker-build-python-runtime ## Build the Kuberne
 		--build-arg RUNTIME_IMAGE=$(IMG_PYTHON_RUNTIME) \
 		-t $(IMG_DIAGNOSIS_RUNTIME) \
 		-f demo/kubernetes-diagnosis-agent/Dockerfile .
+
+.PHONY: docker-build-pi-agent-runtime
+docker-build-pi-agent-runtime: ## Build the demo Pi Agent Runtime image.
+	$(CONTAINER_TOOL) build -t $(IMG_PI_AGENT_RUNTIME) -f demo/pi-agent-runtime/runtime/Dockerfile .
 
 .PHONY: docker-push
 docker-push: ## Push Docker images.

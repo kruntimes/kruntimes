@@ -39,6 +39,7 @@ site/.hugo_build.lock
 site/public/
 __pycache__/
 node_modules/
+dist/
 *.tsbuildinfo
 console/backend/assets/
 .python-version
