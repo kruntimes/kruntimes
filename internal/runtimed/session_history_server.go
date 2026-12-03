@@ -7,7 +7,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	runtimev1 "github.com/kruntimes/kruntimes/api/runtime/v1"
 	pb "github.com/kruntimes/kruntimes/api/runtimed/v1"
+	"github.com/kruntimes/kruntimes/api/v1alpha1"
 	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 )
 
@@ -21,8 +23,8 @@ const (
 // journals. Every runtimed replica of the Runtime can serve these requests.
 type sessionHistoryServer struct {
 	pb.UnimplementedSessionHistoryServer
-	sessions *sessionRuntimeProxy
-	journal  session.JournalHistory
+	sessionRun func(context.Context, *runtimev1.SessionIdentity) (*v1alpha1.Run, error)
+	journal    session.JournalHistory
 }
 
 func (s *sessionHistoryServer) ListOperations(ctx context.Context, req *pb.ListOperationsRequest) (*pb.ListOperationsResponse, error) {
@@ -33,7 +35,7 @@ func (s *sessionHistoryServer) ListOperations(ctx context.Context, req *pb.ListO
 	if limit == 0 {
 		limit = defaultHistoryOperationLimit
 	}
-	run, err := s.sessions.sessionRun(ctx, req.GetIdentity())
+	run, err := s.sessionRun(ctx, req.GetIdentity())
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +69,7 @@ func (s *sessionHistoryServer) ReadOperationEvents(ctx context.Context, req *pb.
 	if after < 0 || through < 0 || (through > 0 && after > through) {
 		return nil, status.Error(codes.InvalidArgument, "invalid Session operation event range")
 	}
-	run, err := s.sessions.sessionRun(ctx, req.GetIdentity())
+	run, err := s.sessionRun(ctx, req.GetIdentity())
 	if err != nil {
 		return nil, err
 	}

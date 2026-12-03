@@ -21,10 +21,11 @@ func TestSessionHistoryServesJournalFromNonOwner(t *testing.T) {
 	if err := store.Append(t.Context(), run, "previous", sessionOperationAccepted(1, "previous")); err != nil {
 		t.Fatal(err)
 	}
+	// The reader has no owner Pod, so forwarding to it would fail.
+	proxy := newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "another-pod", "9093", session.NewOperationQueue(0, 0))
 	server := &sessionHistoryServer{
-		// The reader has no owner Pod, so forwarding to it would fail.
-		sessions: newSessionRuntimeProxy(reader, reader, &sessionRuntimeClient{}, run.Namespace, "bash", "another-pod", "9093", session.NewOperationQueue(0, 0)),
-		journal:  session.JournalHistory{Reader: reader},
+		sessionRun: proxy.sessionRun,
+		journal:    session.JournalHistory{Reader: reader},
 	}
 	identity := &runtimev1.SessionIdentity{RunUid: string(run.UID), AssignedPodUid: "owner-uid"}
 	page, err := server.ListOperations(t.Context(), &pb.ListOperationsRequest{Identity: identity})

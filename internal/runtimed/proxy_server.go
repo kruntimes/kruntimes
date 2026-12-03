@@ -81,8 +81,8 @@ func StartRuntimeProxyServer(
 	go sessionProxy.operationStore.RunJournalRetention(ctx)
 	pb.RegisterSessionRuntimeServer(srv, sessionProxy)
 	runtimedv1.RegisterSessionHistoryServer(srv, &sessionHistoryServer{
-		sessions: sessionProxy,
-		journal:  session.JournalHistory{Reader: apiReader},
+		sessionRun: sessionProxy.sessionRun,
+		journal:    session.JournalHistory{Reader: apiReader},
 	})
 	pb.RegisterFunctionRuntimeServer(srv, newFunctionRuntimeProxy(
 		sessionReader,
