@@ -49,7 +49,7 @@ type OperationStore struct {
 type StoredOperation struct {
 	OperationID string                 `json:"operationID"`
 	Digest      string                 `json:"digest"`
-	CreatedAt   metav1.Time            `json:"createdAt"`
+	CreatedAt   time.Time              `json:"createdAt"`
 	UpdatedAt   metav1.Time            `json:"updatedAt"`
 	Terminal    bool                   `json:"terminal"`
 	Events      []storedOperationEvent `json:"events"`
@@ -95,7 +95,7 @@ func (s *OperationStore) Begin(ctx context.Context, run *v1alpha1.Run, operation
 	record := &StoredOperation{
 		OperationID: operationID,
 		Digest:      digest,
-		CreatedAt:   metav1.NewTime(now),
+		CreatedAt:   now.UTC(),
 		UpdatedAt:   metav1.NewTime(now),
 	}
 	created, err := s.backend.Create(ctx, ref, record)
@@ -228,7 +228,7 @@ func (s *OperationStore) Subscribe(ctx context.Context, run *v1alpha1.Run, opera
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	events, err := storedOperationEventsAfter(record, afterSequence)
+	events, err := storedOperationEventsInRange(record, afterSequence, 0)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -353,7 +353,7 @@ func (s *OperationStore) RunJournalRetention(ctx context.Context) {
 	}
 }
 
-func storedOperationEventsAfter(record *StoredOperation, afterSequence int64) ([]*pb.SessionOperationEvent, error) {
+func storedOperationEventsInRange(record *StoredOperation, afterSequence, throughSequence int64) ([]*pb.SessionOperationEvent, error) {
 	if record == nil {
 		return nil, status.Error(codes.NotFound, "session operation not found")
 	}
@@ -361,6 +361,9 @@ func storedOperationEventsAfter(record *StoredOperation, afterSequence int64) ([
 	for _, stored := range record.Events {
 		if stored.Sequence <= afterSequence {
 			continue
+		}
+		if throughSequence > 0 && stored.Sequence > throughSequence {
+			break
 		}
 		event := &pb.SessionOperationEvent{}
 		if err := proto.Unmarshal(stored.Value, event); err != nil {
