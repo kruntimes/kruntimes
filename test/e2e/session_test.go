@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -218,6 +219,44 @@ func TestKRTSessionOperations(t *testing.T) {
 	_, _, err = execute("", "session", "exec", run.Name, "--namespace", testNamespace, "--token", token, "--", "sh", "-c", "exit 7")
 	if err == nil || !strings.Contains(err.Error(), "status 7") {
 		t.Fatalf("krt session command exit = %v, want status 7", err)
+	}
+	stdout, stderr, err = execute("printf live-ok\n", "session", "attach", run.Name, "--namespace", testNamespace, "--token", token, "--history=all")
+	if err != nil || stdout != "cert-auth-okcli-okattach-oklive-ok" || !strings.Contains(stderr, "Session command exited with status 7") {
+		t.Fatalf("attach with history = stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+	stdout, stderr, err = execute("printf ndjson-live\n", "session", "attach", run.Name, "--namespace", testNamespace, "--token", token, "--history=all", "--output=ndjson")
+	if err != nil || stderr != "" {
+		t.Fatalf("attach with NDJSON history = stderr %q, error %v", stderr, err)
+	}
+	decoder := json.NewDecoder(strings.NewReader(stdout))
+	var operationID string
+	var historicalOperations int
+	var historicalOutput, liveOutput strings.Builder
+	for decoder.More() {
+		var frame struct {
+			runextensionapi.OperationEvent
+			Historical bool `json:"historical"`
+		}
+		if err := decoder.Decode(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Historical {
+			if frame.Type == "history_operation" {
+				operationID = frame.OperationID
+				historicalOperations++
+			}
+			if operationID == "" || frame.OperationID != operationID {
+				t.Fatalf("unexpected historical frame: %#v", frame)
+			}
+			if frame.Output != nil {
+				historicalOutput.Write(frame.Output.Data)
+			}
+		} else if frame.Output != nil {
+			liveOutput.Write(frame.Output.Data)
+		}
+	}
+	if historicalOperations != 5 || historicalOutput.String() != "cert-auth-okcli-okattach-oklive-ok" || liveOutput.String() != "ndjson-live" {
+		t.Fatalf("NDJSON operations = %d, historical output = %q, live output = %q", historicalOperations, historicalOutput.String(), liveOutput.String())
 	}
 	stdout, _, err = execute("", "list", "--namespace", testNamespace, "--runtime", runtimeName)
 	if err != nil || !strings.Contains(stdout, "MODE") || !strings.Contains(stdout, "session") {

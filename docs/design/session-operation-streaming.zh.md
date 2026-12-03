@@ -96,7 +96,7 @@ Server，也绝不会重新执行该 operation。terminal journal 只在配置�
 | `GET /operations/events?operationID=…&afterSequence=…&throughSequence=…` | 一页序号大于下界且不超过上界的事件。 |
 
 可以将列出时的 `lastSequence` 作为 `throughSequence`，给仍在运行的 Operation 固定回放上界。
-Session WebSocket 提供实时执行。
+`krt session attach --history=all` 在读取新输入前调用这两个 endpoint。Session WebSocket 提供实时执行。
 
 ```text
 wss://<kubernetes-api>/apis/sessions.kruntimes.io/v1alpha1/namespaces/{namespace}/runs/{name}/session
