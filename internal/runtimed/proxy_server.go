@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
+	runtimedv1 "github.com/kruntimes/kruntimes/api/runtimed/v1"
 	"github.com/kruntimes/kruntimes/internal/artifact"
 	"github.com/kruntimes/kruntimes/internal/runtimed/session"
 )
@@ -18,8 +19,8 @@ import (
 // StartRuntimeProxyServer starts the gRPC proxies exposed by runtimed on addr.
 // Runtime status calls are proxied to the colocated Runtime Server.
 // SessionRuntime calls route to the owner runtimed, which proxies to its local
-// Runtime Server. Artifact downloads are served from this Runtime Pod's
-// ArtifactStore.
+// Runtime Server. Session history is served from persisted journals. Artifact
+// downloads are served from this Runtime Pod's ArtifactStore.
 func StartRuntimeProxyServer(
 	ctx context.Context,
 	runtimeEndpoint, addr string,
@@ -79,6 +80,10 @@ func StartRuntimeProxyServer(
 	)
 	go sessionProxy.operationStore.RunJournalRetention(ctx)
 	pb.RegisterSessionRuntimeServer(srv, sessionProxy)
+	runtimedv1.RegisterSessionHistoryServer(srv, &sessionHistoryServer{
+		sessionRun: sessionProxy.sessionRun,
+		journal:    session.JournalHistory{Reader: apiReader},
+	})
 	pb.RegisterFunctionRuntimeServer(srv, newFunctionRuntimeProxy(
 		sessionReader,
 		apiReader,

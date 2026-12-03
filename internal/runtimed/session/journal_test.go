@@ -43,7 +43,7 @@ func TestConfigMapSessionJournalBackendLifecycle(t *testing.T) {
 	record := &StoredOperation{
 		OperationID: "turn-1",
 		Digest:      "digest",
-		CreatedAt:   metav1.NewTime(createdAt),
+		CreatedAt:   createdAt,
 		UpdatedAt:   metav1.NewTime(createdAt),
 	}
 	if created, err := backend.Create(t.Context(), ref, record); err != nil || !created {
@@ -140,7 +140,7 @@ func TestConfigMapSessionJournalBackendRetriesConflict(t *testing.T) {
 	backend := NewConfigMapJournalBackend(apiClient, apiClient, "default")
 	run := journalTestRun("conflict")
 	ref := journalRefForRun(run, "turn-1")
-	record := &StoredOperation{OperationID: "turn-1", Digest: "digest", CreatedAt: metav1.Now(), UpdatedAt: metav1.Now()}
+	record := &StoredOperation{OperationID: "turn-1", Digest: "digest", CreatedAt: time.Now(), UpdatedAt: metav1.Now()}
 	if created, err := backend.Create(t.Context(), ref, record); err != nil || !created {
 		t.Fatalf("Create() = created %t, err %v", created, err)
 	}
@@ -163,7 +163,7 @@ func TestMemorySessionJournalBackendLifecycle(t *testing.T) {
 	backend := NewMemoryJournalBackend()
 	run := journalTestRun("memory")
 	ref := journalRefForRun(run, "turn-1")
-	record := &StoredOperation{OperationID: "turn-1", Digest: "digest", CreatedAt: metav1.Now(), UpdatedAt: metav1.Now()}
+	record := &StoredOperation{OperationID: "turn-1", Digest: "digest", CreatedAt: time.Now(), UpdatedAt: metav1.Now()}
 	if created, err := backend.Create(t.Context(), ref, record); err != nil || !created {
 		t.Fatalf("Create() = created %t, err %v", created, err)
 	}

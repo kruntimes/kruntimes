@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package runtimed.v1;
+
+import "api/runtime/v1/runtime.proto";
+
+option go_package = "github.com/kruntimes/kruntimes/api/runtimed/v1;runtimedv1";
+
+// SessionHistory is served by runtimed on the cluster-internal Runtime Service.
+service SessionHistory {
+    rpc ListOperations(ListOperationsRequest) returns (ListOperationsResponse);
+    rpc ReadOperationEvents(ReadOperationEventsRequest) returns (ReadOperationEventsResponse);
+}
+
+message ListOperationsRequest {
+    executor.v1.SessionIdentity identity = 1;
+    // Zero selects the default page size. Valid explicit limits are 1 to 32.
+    int32 limit = 2;
+    string page_token = 3;
+}
+
+message OperationSummary {
+    string operation_id = 1;
+    // UID distinguishes retained records when an operation ID is reused.
+    string uid = 2;
+    optional int64 created_at_unix_nano = 3;
+    bool terminal = 4;
+    int64 last_sequence = 5;
+}
+
+message ListOperationsResponse {
+    repeated OperationSummary items = 1;
+    string next_page_token = 2;
+}
+
+message ReadOperationEventsRequest {
+    executor.v1.SessionIdentity identity = 1;
+    string operation_id = 2;
+    string operation_uid = 3;
+    int64 after_sequence = 4;
+    // Zero reads through the latest retained event. Use a fixed positive
+    // value to keep replay bounded while an operation continues.
+    int64 through_sequence = 5;
+}
+
+message ReadOperationEventsResponse {
+    repeated executor.v1.SessionOperationEvent events = 1;
+    // Pass this as after_sequence to continue. Zero marks the final page.
+    int64 next_sequence = 2;
+}
