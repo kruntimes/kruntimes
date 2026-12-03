@@ -63,7 +63,8 @@ func TestAggregatedSessionAPIAuthorizesOperations(t *testing.T) {
 	if _, err := aggregatedAPIClient(t, sessionGatewayTokenWithoutRunAccess(t)).Sessions().NewExecutor(t.Context(), run.Namespace, run.Name, nil); apiErrorStatus(err) != http.StatusForbidden {
 		t.Fatalf("unauthorized Session open status = %d, want 403 (%v)", apiErrorStatus(err), err)
 	}
-	if _, err := aggregatedAPIClient(t, sessionGatewayTokenWithoutSessionAccess(t, run)).Sessions().NewExecutor(t.Context(), run.Namespace, run.Name, nil); apiErrorStatus(err) != http.StatusForbidden {
+	withoutSession := aggregatedAPIClient(t, sessionGatewayTokenWithoutSessionAccess(t, run)).Sessions()
+	if _, err := withoutSession.NewExecutor(t.Context(), run.Namespace, run.Name, nil); apiErrorStatus(err) != http.StatusForbidden {
 		t.Fatalf("Session open without runs/session status = %d, want 403 (%v)", apiErrorStatus(err), err)
 	}
 
@@ -80,6 +81,52 @@ func TestAggregatedSessionAPIAuthorizesOperations(t *testing.T) {
 	}})
 	if err != nil || operation.ExitCode != 0 || string(operation.Stdout) != "registration:command" {
 		t.Fatalf("Session command environment result = %#v, %v; want registration:command", operation, err)
+	}
+
+	history := client.Sessions()
+	options := runextensionapi.ListSessionOperationsOptions{RunUID: string(run.UID), Limit: 1}
+	outputs := map[string]bool{}
+	var listedOperations int
+	for {
+		page, err := history.ListOperations(t.Context(), run.Namespace, run.Name, options)
+		if err != nil || len(page.Items) > 1 {
+			t.Fatalf("list Session operations page = %#v, err %v", page, err)
+		}
+		for _, item := range page.Items {
+			listedOperations++
+			if item.OperationID == "" || item.UID == "" || !item.Terminal || item.LastSequence < 3 {
+				t.Fatalf("unexpected Session operation summary: %#v", item)
+			}
+			events, err := history.ReadOperationEvents(t.Context(), run.Namespace, run.Name, item.OperationID, runextensionapi.ReadSessionOperationEventsOptions{
+				RunUID: string(run.UID), OperationUID: item.UID, AfterSequence: 1, ThroughSequence: item.LastSequence,
+			})
+			if err != nil || int64(len(events.Events)) != item.LastSequence-1 || events.NextSequence != 0 {
+				t.Fatalf("read Session operation events = %#v, err %v", events, err)
+			}
+			var output strings.Builder
+			for index, event := range events.Events {
+				if event.OperationID != item.OperationID || event.Sequence != int64(index)+2 {
+					t.Fatalf("unexpected history event: %#v", event)
+				}
+				if event.Output != nil && event.Output.Stream == "stdout" {
+					output.Write(event.Output.Data)
+				}
+			}
+			outputs[output.String()] = true
+		}
+		options.PageToken = page.NextPageToken
+		if options.PageToken == "" {
+			break
+		}
+	}
+	if listedOperations != 2 || !outputs["api-ok"] || !outputs["registration:command"] {
+		t.Fatalf("listed %d Session operations with output %v", listedOperations, outputs)
+	}
+	if _, err := withoutSession.ListOperations(t.Context(), run.Namespace, run.Name, options); apiErrorStatus(err) != http.StatusForbidden {
+		t.Fatalf("list history without runs/session status = %d, want 403 (%v)", apiErrorStatus(err), err)
+	}
+	if _, err := withoutSession.ReadOperationEvents(t.Context(), run.Namespace, run.Name, "test-operation", runextensionapi.ReadSessionOperationEventsOptions{}); apiErrorStatus(err) != http.StatusForbidden {
+		t.Fatalf("read history without runs/session status = %d, want 403 (%v)", apiErrorStatus(err), err)
 	}
 
 	if _, err := runSessionOperation(t.Context(), client, run, runextensionapi.Operation{WriteFile: &runextensionapi.FileWrite{Path: "notes/result.txt", Contents: []byte("api-file"), CreateParents: true}}); err != nil {

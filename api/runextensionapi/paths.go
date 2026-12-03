@@ -24,6 +24,12 @@ const (
 	// SessionFilePath reads one Session workspace file.
 	SessionFilePath = SessionPath + "/files/{path...}"
 
+	// SessionOperationsPath lists the retained operations of a Session Run.
+	SessionOperationsPath = SessionPath + "/operations"
+
+	// SessionOperationEventsPath reads retained events for one operation.
+	SessionOperationEventsPath = SessionOperationsPath + "/events"
+
 	// FunctionGroupPath and FunctionVersionPath are the Function API discovery
 	// endpoints.
 	FunctionGroupPath   = APIGroupPath + GroupFunctions

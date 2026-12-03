@@ -102,11 +102,20 @@ operation payload. The owner runtimed attaches to the operation's retained
 journal, replays retained events strictly after the cursor, and then follows
 live events. Attaching never submits to the Runtime Server and never re-executes
 the operation. Terminal journals are retained only for the configured retention
-window; after TTL or count pruning, attaching returns `NotFound`. The public
-Session WebSocket does not currently expose a cursor, so durable replay after a
-client disconnect remains out of scope.
+window. After TTL or count pruning, attaching returns `NotFound`.
 
-The public endpoint is the aggregated Session WebSocket:
+The aggregated Session API also serves journal history over read-only HTTP. Both
+routes use the named Run's `runs/session` `get` permission. The API calls the
+internal `SessionHistory` gRPC service on the Runtime Service. The receiving
+runtimed validates the Run assignment and reads the persisted journal directly.
+
+| Route relative to the Session endpoint | Result |
+| --- | --- |
+| `GET /operations?limit=16&pageToken=…` | One page of retained operations with the last event sequence seen in the listing. |
+| `GET /operations/events?operationID=…&afterSequence=…&throughSequence=…` | One page of events after the lower bound and through the upper bound. |
+
+Use the listing's `lastSequence` as `throughSequence` to keep replay bounded
+while an operation continues. The Session WebSocket serves live execution.
 
 ```text
 wss://<kubernetes-api>/apis/sessions.kruntimes.io/v1alpha1/namespaces/{namespace}/runs/{name}/session

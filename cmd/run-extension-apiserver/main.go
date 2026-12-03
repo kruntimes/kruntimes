@@ -63,8 +63,9 @@ func main() {
 		Runs: manager.GetCache(), SessionRuns: manager.GetAPIReader(),
 		PodLogs: runlogs.KubernetesPodReader{Client: kube.CoreV1()},
 		DataPlane: &dataplane.Server{
-			Dialer:         dataplane.GRPCDialer{},
-			FunctionDialer: dataplane.GRPCDialer{},
+			Dialer:               dataplane.GRPCDialer{},
+			FunctionDialer:       dataplane.GRPCDialer{},
+			SessionHistoryDialer: dataplane.GRPCDialer{},
 		},
 		Address: address, TLSCertificateFile: certificateFile, TLSPrivateKeyFile: privateKeyFile,
 		RequestHeaderCA: requestHeaderCA, AllowedClientNames: allowedNames,
