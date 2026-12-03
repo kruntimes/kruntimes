@@ -140,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(sessionPath, s.handleSession)
 	mux.HandleFunc(sessionFilesPath, s.handleSessionFiles)
 	mux.HandleFunc(sessionFilePath, s.handleSessionFile)
+	mux.HandleFunc(runextensionapi.SessionOperationsPath, s.handleSessionOperations)
+	mux.HandleFunc(runextensionapi.SessionOperationEventsPath, s.handleSessionOperationEvents)
 	mux.HandleFunc("GET "+functionGroupPath, s.handleFunctionAPIGroup)
 	mux.HandleFunc("GET "+functionVersionPath, s.handleFunctionAPIResourceList)
 	mux.HandleFunc(functionPath, s.handleFunction)
@@ -287,6 +289,30 @@ func (s *Server) handleSessionFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.DataPlane.ServeSessionFile(w, r, run, path)
+}
+
+func (s *Server) handleSessionOperations(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.readySessionRun(w, r)
+	if !ok {
+		return
+	}
+	if s.DataPlane == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "Session operation history is not configured")
+		return
+	}
+	s.DataPlane.ServeSessionOperations(w, r, run)
+}
+
+func (s *Server) handleSessionOperationEvents(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.readySessionRun(w, r)
+	if !ok {
+		return
+	}
+	if s.DataPlane == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "Session operation history is not configured")
+		return
+	}
+	s.DataPlane.ServeSessionOperationEvents(w, r, run)
 }
 
 // readRun authenticates the aggregation identity and loads the named Run for a

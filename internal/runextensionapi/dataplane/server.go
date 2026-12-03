@@ -1,5 +1,5 @@
-// Package dataplane translates Run data-plane HTTP requests into Runtime
-// Service gRPC calls. It owns the Session operation protocol, the Session file
+// Package dataplane serves Run data-plane HTTP requests. It owns the Session
+// operation protocol and history, the Session file
 // adapters, and Function invocation. Callers must authenticate and authorize a
 // request before invoking these handlers; this package makes no authorization
 // decision.
@@ -25,6 +25,7 @@ import (
 
 	"github.com/kruntimes/kruntimes/api/runextensionapi"
 	pb "github.com/kruntimes/kruntimes/api/runtime/v1"
+	runtimedv1 "github.com/kruntimes/kruntimes/api/runtimed/v1"
 	"github.com/kruntimes/kruntimes/api/v1alpha1"
 )
 
@@ -44,17 +45,22 @@ type SessionRuntimeDialer interface {
 	Dial(context.Context, string) (pb.SessionRuntimeClient, io.Closer, error)
 }
 
+// SessionHistoryDialer creates a client for the runtimed journal history service.
+type SessionHistoryDialer interface {
+	DialSessionHistory(context.Context, string) (runtimedv1.SessionHistoryClient, io.Closer, error)
+}
+
 // FunctionRuntimeDialer creates the runtimed FunctionRuntime proxy client.
 type FunctionRuntimeDialer interface {
 	DialFunction(context.Context, string) (pb.FunctionRuntimeClient, io.Closer, error)
 }
 
-// Server translates already-authorized Run data-plane requests into Runtime
-// Service gRPC calls.
+// Server handles already-authorized Run data-plane requests.
 type Server struct {
-	Dialer         SessionRuntimeDialer
-	FunctionDialer FunctionRuntimeDialer
-	RuntimePort    int
+	Dialer               SessionRuntimeDialer
+	FunctionDialer       FunctionRuntimeDialer
+	SessionHistoryDialer SessionHistoryDialer
+	RuntimePort          int
 	// MaxRequestBodyBytes bounds data-plane JSON request bodies. Values less
 	// than one use the default.
 	MaxRequestBodyBytes int64
@@ -507,12 +513,7 @@ func (s *Server) runtimeClient(ctx context.Context, run *v1alpha1.Run) (pb.Sessi
 	if s.Dialer == nil {
 		return nil, nil, status.Error(codes.Unavailable, "Session Runtime dialer is not configured")
 	}
-	port := s.RuntimePort
-	if port == 0 {
-		port = defaultRuntimeServicePort
-	}
-	address := fmt.Sprintf("runtime-%s.%s.svc:%d", run.Spec.Runtime, run.Namespace, port)
-	client, closer, err := s.Dialer.Dial(ctx, address)
+	client, closer, err := s.Dialer.Dial(ctx, s.runtimeServiceAddress(run))
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Unavailable, "dial Runtime Service: %v", err)
 	}
@@ -520,15 +521,19 @@ func (s *Server) runtimeClient(ctx context.Context, run *v1alpha1.Run) (pb.Sessi
 }
 
 func (s *Server) functionClient(ctx context.Context, run *v1alpha1.Run) (pb.FunctionRuntimeClient, io.Closer, error) {
-	port := s.RuntimePort
-	if port == 0 {
-		port = defaultRuntimeServicePort
-	}
-	client, closer, err := s.FunctionDialer.DialFunction(ctx, fmt.Sprintf("runtime-%s.%s.svc:%d", run.Spec.Runtime, run.Namespace, port))
+	client, closer, err := s.FunctionDialer.DialFunction(ctx, s.runtimeServiceAddress(run))
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Unavailable, "dial Runtime Service: %v", err)
 	}
 	return client, closer, nil
+}
+
+func (s *Server) runtimeServiceAddress(run *v1alpha1.Run) string {
+	port := s.RuntimePort
+	if port == 0 {
+		port = defaultRuntimeServicePort
+	}
+	return fmt.Sprintf("runtime-%s.%s.svc:%d", run.Spec.Runtime, run.Namespace, port)
 }
 
 func (s *Server) functionInput(r *http.Request) ([]byte, error) {

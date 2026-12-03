@@ -84,10 +84,19 @@ client 可以 attach 到一个已存在的 operation，而不是提交新 work�
 `after_sequence`、且没有 operation payload 的 `submit`。owner runtimed 附着到该 operation 的 retained
 journal，重放 cursor 之后的 retained event，然后继续跟随 live event。attach 绝不会 submit 到 Runtime
 Server，也绝不会重新执行该 operation。terminal journal 只在配置的 retention 窗口内保留；TTL 或数量
-清理之后，attach 会返回 `NotFound`。公开的 Session WebSocket 当前不暴露 cursor，因此 client
-disconnect 后的 durable replay 仍然不在范围内。
+清理之后，attach 会返回 `NotFound`。
 
-公开 endpoint 仍是聚合 Session WebSocket：
+聚合 Session API 通过只读 HTTP 提供 journal 历史。两个 endpoint 都使用指定 Run 的
+`runs/session` `get` 权限。聚合 API 通过 Runtime Service 调用内部 `SessionHistory` gRPC 服务。
+收到请求的 runtimed 校验 Run assignment 后读取持久化的 journal。
+
+| 相对于 Session endpoint 的路径 | 返回内容 |
+| --- | --- |
+| `GET /operations?limit=16&pageToken=…` | 一页仍保留的 Operation，包含列出时的最后事件序号。 |
+| `GET /operations/events?operationID=…&afterSequence=…&throughSequence=…` | 一页序号大于下界且不超过上界的事件。 |
+
+可以将列出时的 `lastSequence` 作为 `throughSequence`，给仍在运行的 Operation 固定回放上界。
+Session WebSocket 提供实时执行。
 
 ```text
 wss://<kubernetes-api>/apis/sessions.kruntimes.io/v1alpha1/namespaces/{namespace}/runs/{name}/session

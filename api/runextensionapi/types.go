@@ -63,16 +63,17 @@ type OperationCompleted struct {
 	Command *CommandResult `json:"command,omitempty"`
 }
 
-// OperationEvent is one ordered event emitted by a streaming Session operation.
-// Type is one of the OperationEventType constants.
+// OperationEvent is one ordered event from a Session operation. Type is one of
+// the OperationEventType constants. History responses populate OperationID.
 type OperationEvent struct {
-	Sequence  int64               `json:"sequence"`
-	Type      string              `json:"type"`
-	Accepted  *OperationAccepted  `json:"accepted,omitempty"`
-	Output    *OperationOutput    `json:"output,omitempty"`
-	Progress  *OperationProgress  `json:"progress,omitempty"`
-	Completed *OperationCompleted `json:"completed,omitempty"`
-	Failed    *OperationFailure   `json:"failed,omitempty"`
+	Sequence    int64               `json:"sequence"`
+	Type        string              `json:"type"`
+	OperationID string              `json:"operationID,omitempty"`
+	Accepted    *OperationAccepted  `json:"accepted,omitempty"`
+	Output      *OperationOutput    `json:"output,omitempty"`
+	Progress    *OperationProgress  `json:"progress,omitempty"`
+	Completed   *OperationCompleted `json:"completed,omitempty"`
+	Failed      *OperationFailure   `json:"failed,omitempty"`
 }
 
 // OperationOutput carries bounded stdout or stderr bytes.
