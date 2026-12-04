@@ -1,0 +1,29 @@
+apiVersion: kruntimes.io/v1alpha1
+kind: Runtime
+metadata:
+  name: pi-agent
+spec:
+  port: 9092
+  replicas: 1
+  # Session Runs are exclusive reservations: one active Session per Runtime Pod.
+  capacity:
+    resources:
+      runs: "1"
+  template:
+    spec:
+      containers:
+        - name: runtime
+          image: kruntimes-pi-agent-runtime:latest
+          imagePullPolicy: IfNotPresent
+          # Model selection and the provider credential are Runtime Pod
+          # configuration. Callers never receive or supply these values.
+          envFrom:
+            - secretRef:
+                name: pi-agent-credentials
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi

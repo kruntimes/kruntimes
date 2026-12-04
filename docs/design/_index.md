@@ -11,6 +11,7 @@ implemented.
 - [Task Execution Lifecycle](task-execution-lifecycle/)
 - [Session Mode for Agent Sandboxes](session-mode/)
 - [Session Operation Streaming](session-operation-streaming/)
+- [Pi Agent Runtime Demo](agent-runtime-demo/)
 - [Runtime Gateway Transport Security and Transfer Bounds (obsolete)](runtime-gateway-transport/)
 - [Run Extension API](run-extension-api/)
 - [Kruntimes Console](console/)

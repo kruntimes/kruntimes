@@ -9,6 +9,7 @@
 - [Task 执行生命周期](task-execution-lifecycle/)
 - [Agent Sandbox 的 Session Mode](session-mode/)
 - [Session Operation 流式事件](session-operation-streaming/)
+- [Pi Agent Runtime Demo](agent-runtime-demo/)
 - [Runtime Gateway 传输安全与传输边界（已废弃）](runtime-gateway-transport/)
 - [Run Extension API](run-extension-api/)
 - [Kruntimes Console](console/)

@@ -82,6 +82,13 @@ make test-sdk-python
 UV_CACHE_DIR=/tmp/kruntimes-uv-cache uv build --directory sdk/python
 ```
 
+The Pi Agent Runtime tests use local gRPC and a fake engine for streaming
+progress, cancellation, and connection reuse:
+
+```bash
+make test-agent-runtime
+```
+
 ## E2E Tests
 
 ```bash
