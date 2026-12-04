@@ -49,11 +49,11 @@ func pythonRuntimeImage() string {
 	return "kruntimes-python-runtime:latest"
 }
 
-func diagnosisRuntimeImage() string {
-	if image := os.Getenv("KRUNTIMES_DIAGNOSIS_RUNTIME_IMAGE"); image != "" {
+func piAgentRuntimeImage() string {
+	if image := os.Getenv("KRUNTIMES_PI_AGENT_RUNTIME_IMAGE"); image != "" {
 		return image
 	}
-	return "kruntimes-diagnosis-runtime:latest"
+	return "kruntimes-pi-agent-runtime:latest"
 }
 
 func runtimedImage() string {

@@ -288,9 +288,8 @@ wiring from accumulating avoidable conflicts.
   - [ ] add generic [Session operation streaming](design/session-operation-streaming.md)
     for interactive Runtime progress and terminal events, then extend it with
     idempotent submission and resumable cursor-based replay;
-  - [x] add a Kubernetes diagnosis agent example that uses a Session Run for
-    multi-step scripts, files, results, and cleanup; use it to find remaining
-    product gaps before calling the feature supported;
+  - [x] demonstrate multi-turn, streaming conversations in a Session Run with
+    the Pi Agent Runtime demo and its caller-supplied system prompt;
   - [x] add unit, integration, and E2E coverage for registration, ordering,
     timeout, cancellation, idle expiry, cleanup, authorization, file-boundary
     enforcement, Runtime Pod loss, and gateway routing;
@@ -304,7 +303,8 @@ wiring from accumulating avoidable conflicts.
       assigned Runtime Pod loss across focused unit, integration, and E2E tests.
 - [ ] v0.x examples: use representative examples to identify missing product
   and API capabilities.
-  - [ ] refine the OpenAI tool-calling Kubernetes diagnosis agent example;
+  - [x] replace the diagnosis preview with a Pi Agent Runtime demo and cover its
+    Session protocol and CLI path in E2E without model provider credentials;
   - [x] add an executable CI-style WorkflowRun example;
   - [ ] use both examples with target users to identify and record missing
     product and API capabilities.

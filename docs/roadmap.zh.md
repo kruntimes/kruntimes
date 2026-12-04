@@ -240,8 +240,7 @@ controller wiring 累积不必要的冲突。
   - [ ] 增加通用的 [Session operation 流式事件](design/session-operation-streaming.md)，用于
     interactive Runtime 的 progress 与 terminal event；后续再扩展 idempotent submission 和可恢复的
     cursor-based replay；
-  - [x] 增加 Kubernetes diagnosis agent 示例，使用 Session Run 实现 multi-step scripts、files、
-    results 和 cleanup；在 feature 被视为 supported 前用该示例发现剩余 product gaps；
+  - [x] 通过 Pi Agent Runtime 示例展示 Session Run 的流式多轮对话，由调用方提供 system prompt；
   - [x] 增加 registration、ordering、timeout、cancellation、idle expiry、cleanup、authorization、
     file-boundary enforcement、Runtime Pod loss 和 gateway routing 的 unit、integration 与 E2E
     coverage；
@@ -252,7 +251,7 @@ controller wiring 累积不必要的冲突。
       environment、structured command logs、idle/total timeout、Drain completion、SDK access，
       以及 assigned Runtime Pod loss。
 - [ ] v0.x examples：使用有代表性的示例反推缺失的产品和 API 能力。
-  - [ ] 调整 OpenAI tool-calling Kubernetes diagnosis agent 示例；
+  - [x] 用 Pi Agent Runtime 替换诊断预览示例，并在 E2E 中覆盖 Session 协议和 CLI 路径，无需模型提供商凭据；
   - [x] 增加可执行的 CI-style WorkflowRun 示例；
   - [ ] 与目标用户一起使用这两个示例，并记录缺失的产品和 API 能力。
 - [x] Workflow data sharing：设计并实现由 workflow demo 反推出的 first-class cross-Run

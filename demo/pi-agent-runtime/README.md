@@ -21,13 +21,11 @@ serves many different prompt-driven agents without rebuilding the Runtime image.
 
 ## Start in kind
 
-From the repository root, create the kind cluster, deploy the platform, and
-load the demo image:
+From the repository root, set up kind and build the CLI. The setup builds and
+loads the Pi Runtime image into kind.
 
 ```bash
-make e2e-setup
-make docker-build-pi-agent-runtime build-cli
-kind load docker-image kruntimes-pi-agent-runtime:latest --name kruntimes-e2e
+make e2e-setup build-cli
 ```
 
 Create the Runtime credentials. Model selection and the provider credential are

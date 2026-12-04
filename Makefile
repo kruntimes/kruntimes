@@ -6,7 +6,6 @@ IMG_RUN_EXTENSION_API ?= kruntimes-run-extension-apiserver:latest
 IMG_CONSOLE ?= kruntimes-console:latest
 IMG_BASH_RUNTIME ?= kruntimes-bash-runtime:latest
 IMG_PYTHON_RUNTIME ?= kruntimes-python-runtime:latest
-IMG_DIAGNOSIS_RUNTIME ?= kruntimes-diagnosis-runtime:latest
 IMG_PI_AGENT_RUNTIME ?= kruntimes-pi-agent-runtime:latest
 
 # ENVTEST_K8S_VERSION refers to the version of k8s to use for envtest
@@ -129,9 +128,8 @@ test-integration-test-required:
 test-integration-run: test-integration-test-required test-integration ## Run one envtest integration test selected by INTEGRATION_TEST.
 
 .PHONY: test-sdk-python
-test-sdk-python: ## Run Python Sandbox SDK and diagnosis agent unit tests.
+test-sdk-python: ## Run Python Sandbox SDK unit tests.
 	PYTHONPATH=sdk/python/src python3 -m unittest discover -s sdk/python/tests -v
-	PYTHONPATH=sdk/python/src:demo/kubernetes-diagnosis-agent python3 -m unittest discover -s demo/kubernetes-diagnosis-agent/tests -v
 
 .PHONY: test-agent-runtime
 test-agent-runtime: ## Run Pi Agent Runtime tests.
@@ -179,7 +177,7 @@ E2E_IMG_RUN_EXTENSION_API ?= kruntimes-run-extension-apiserver:$(E2E_IMAGE_TAG)
 E2E_IMG_CONSOLE ?= kruntimes-console:$(E2E_IMAGE_TAG)
 E2E_IMG_BASH_RUNTIME ?= kruntimes-bash-runtime:$(E2E_IMAGE_TAG)
 E2E_IMG_PYTHON_RUNTIME ?= kruntimes-python-runtime:$(E2E_IMAGE_TAG)
-E2E_IMG_DIAGNOSIS_RUNTIME ?= kruntimes-diagnosis-runtime:$(E2E_IMAGE_TAG)
+E2E_IMG_PI_AGENT_RUNTIME ?= kruntimes-pi-agent-runtime:$(E2E_IMAGE_TAG)
 E2E_TEST ?=
 E2E_CERT_MANAGER ?= false
 E2E_TEST_TIMEOUT ?= 20m
@@ -203,8 +201,8 @@ e2e-setup: IMG_RUN_EXTENSION_API = $(E2E_IMG_RUN_EXTENSION_API)
 e2e-setup: IMG_CONSOLE = $(E2E_IMG_CONSOLE)
 e2e-setup: IMG_BASH_RUNTIME = $(E2E_IMG_BASH_RUNTIME)
 e2e-setup: IMG_PYTHON_RUNTIME = $(E2E_IMG_PYTHON_RUNTIME)
-e2e-setup: IMG_DIAGNOSIS_RUNTIME = $(E2E_IMG_DIAGNOSIS_RUNTIME)
-e2e-setup: manifests docker-build docker-build-diagnosis-runtime ## Create kind cluster, load images, and deploy chart.
+e2e-setup: IMG_PI_AGENT_RUNTIME = $(E2E_IMG_PI_AGENT_RUNTIME)
+e2e-setup: manifests docker-build docker-build-pi-agent-runtime ## Create kind cluster, load images, and deploy chart.
 	kind get clusters | grep $(KIND_CLUSTER_NAME) || kind create cluster --name $(KIND_CLUSTER_NAME) --wait 120s
 	kind load docker-image $(E2E_IMG_SCHEDULER) --name $(KIND_CLUSTER_NAME)
 	kind load docker-image $(E2E_IMG_CONTROLLER) --name $(KIND_CLUSTER_NAME)
@@ -213,7 +211,7 @@ e2e-setup: manifests docker-build docker-build-diagnosis-runtime ## Create kind 
 	kind load docker-image $(E2E_IMG_CONSOLE) --name $(KIND_CLUSTER_NAME)
 	kind load docker-image $(E2E_IMG_BASH_RUNTIME) --name $(KIND_CLUSTER_NAME)
 	kind load docker-image $(E2E_IMG_PYTHON_RUNTIME) --name $(KIND_CLUSTER_NAME)
-	kind load docker-image $(E2E_IMG_DIAGNOSIS_RUNTIME) --name $(KIND_CLUSTER_NAME)
+	kind load docker-image $(E2E_IMG_PI_AGENT_RUNTIME) --name $(KIND_CLUSTER_NAME)
 	# Server-side apply avoids copying large CRD schemas into the 256 KiB last-applied annotation.
 	kubectl apply --server-side --force-conflicts -f charts/kruntimes/crds
 	$(HELM) upgrade --install kruntimes ./charts/kruntimes \
@@ -238,7 +236,7 @@ e2e-test: generate ## Run E2E tests against the kind cluster.
 	@bash -o pipefail -c '\
 		KRUNTIMES_BASH_RUNTIME_IMAGE=$(E2E_IMG_BASH_RUNTIME) \
 		KRUNTIMES_PYTHON_RUNTIME_IMAGE=$(E2E_IMG_PYTHON_RUNTIME) \
-		KRUNTIMES_DIAGNOSIS_RUNTIME_IMAGE=$(E2E_IMG_DIAGNOSIS_RUNTIME) \
+		KRUNTIMES_PI_AGENT_RUNTIME_IMAGE=$(E2E_IMG_PI_AGENT_RUNTIME) \
 		KRUNTIMES_RUNTIMED_IMAGE=$(E2E_IMG_RUNTIMED) \
 		KRUNTIMES_E2E_CERT_MANAGER=$(E2E_CERT_MANAGER) \
 		go test ./test/e2e/... -json -count=1 -failfast -parallel $(E2E_PARALLEL) -timeout $(E2E_TEST_TIMEOUT) $(E2E_TEST_ARGS) \
@@ -409,13 +407,6 @@ docker-build-bash-runtime: proto ## Build bash-runtime Docker image.
 .PHONY: docker-build-python-runtime
 docker-build-python-runtime: proto-python ## Build python-runtime Docker image.
 	$(CONTAINER_TOOL) build -t $(IMG_PYTHON_RUNTIME) -f Dockerfile.python-runtime .
-
-.PHONY: docker-build-diagnosis-runtime
-docker-build-diagnosis-runtime: docker-build-python-runtime ## Build the Kubernetes diagnosis Runtime image used by its E2E demo.
-	$(CONTAINER_TOOL) build \
-		--build-arg RUNTIME_IMAGE=$(IMG_PYTHON_RUNTIME) \
-		-t $(IMG_DIAGNOSIS_RUNTIME) \
-		-f demo/kubernetes-diagnosis-agent/Dockerfile .
 
 .PHONY: docker-build-pi-agent-runtime
 docker-build-pi-agent-runtime: ## Build the demo Pi Agent Runtime image.
