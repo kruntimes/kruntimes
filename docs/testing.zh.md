@@ -70,10 +70,9 @@ uv sync --frozen
 uv run --frozen python -m unittest server_test -v
 ```
 
-## Python Sandbox SDK 和 Agent Demo
+## Python Sandbox SDK 和 Pi Agent Runtime
 
-下面的命令运行 SDK lifecycle、local gateway adapter tests 以及 Kubernetes diagnosis agent 的
-allowlist tests，不会把它们加入 Runtime 的 locked Python environment：
+下面的命令运行 SDK 生命周期和本地适配器测试，无需修改 Runtime 的 Python 依赖：
 
 ```bash
 make test-sdk-python
@@ -122,7 +121,8 @@ E2E 用例位于 `test/e2e/`，按职责拆分，而不是集中在一个数千�
 | `artifact_test.go` | artifact 导出与暂存 |
 | `workspace_test.go` | PersistentWorkspace |
 | `scheduler_test.go` | 调度、容量、亲和性与取消 |
-| `diagnosis_test.go` | demo 诊断 Runtime |
+| `pi_agent_test.go` | Pi demo 的 Session 协议、进度事件和 CLI 输入 |
+| `runtime_serviceaccount_test.go` | 从 Runtime Pod 使用自定义 ServiceAccount 访问 Kubernetes |
 
 用例使用 `GenerateName` 或时间戳后缀创建资源，并通过 `t.Cleanup` 回收，因此不依赖其他用例的执行顺序。唯一长期存在的共享状态是两个预热 Runtime 池（`bash` 与 `python`）：第一个需要它的用例负责创建，后续用例复用，不再重复下发相同的 Runtime 更新并等待 Pod。
 

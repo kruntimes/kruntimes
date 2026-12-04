@@ -287,16 +287,20 @@ that when Bash, Python, or another existing Runtime cannot model the execution
 semantics you need. The protocol contract is covered in
 [Custom Runtime Development](custom-runtime.md).
 
-## Demo 4: Kubernetes Diagnosis Agent Preview
+## Demo 4: Pi Agent Runtime
 
-The [Kubernetes Diagnosis Agent](../demo/kubernetes-diagnosis-agent/README.md)
-uses OpenAI tool calls with one Session-mode Run. It demonstrates multi-step
-commands, workspace evidence files, a final report, structured logs, and
-explicit session cleanup.
+The [Pi Agent Runtime Demo](../demo/pi-agent-runtime/README.md) runs a generic
+agent Runtime built on the [Pi SDK](https://pi.dev/docs/latest/sdk). Each
+Session-mode Run carries its own agent definition: the caller supplies the
+system prompt through the public `kruntimes.io/system-prompt` Run annotation, and
+one warm Runtime pool serves many prompt-defined agents without rebuilding the
+Runtime image. Use `krt session attach` to send plain-text messages and see
+replies as they arrive. The Runtime uses the configured prompt and model and
+exposes no tools.
 
-The example deliberately uses a custom Python Runtime with namespace-scoped
-read-only Kubernetes RBAC. It is a trusted-workload preview, not a sandbox for
-untrusted model-generated code. The complete setup and security constraints are
+Model selection and the provider credential are Runtime Pod configuration, never
+caller input. The example is a trusted-workload demo, not a sandbox for
+untrusted model-generated code; the complete setup and security constraints are
 in the example README.
 
 ## Demo 5: kruntimes CI Workflow

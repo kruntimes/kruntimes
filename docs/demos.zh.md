@@ -281,14 +281,17 @@ krt logs custom-runtime-demo -n kruntimes-demo
 你需要的执行语义时，再选择这种方式。协议约定见
 [自定义 Runtime 开发](custom-runtime.md)。
 
-## Demo 4：Kubernetes Diagnosis Agent 预览
+## Demo 4：Pi Agent Runtime
 
-[Kubernetes Diagnosis Agent](../demo/kubernetes-diagnosis-agent/README.md)
-使用 OpenAI 工具调用和一个 Session-mode Run。它演示多步命令、workspace 中的证据文件、
-最终报告、结构化日志和显式 session 清理。
+[Pi Agent Runtime Demo](../demo/pi-agent-runtime/README.md) 运行一个基于
+[Pi SDK](https://pi.dev/docs/latest/sdk) 的通用 agent Runtime。每个 Session-mode Run 自带
+agent definition：调用方通过公开的 `kruntimes.io/system-prompt` Run annotation 提供 system
+prompt，一个 warm Runtime pool 就能服务多种由 prompt 定义的 agent，无需重新构建 Runtime image。
+用 `krt session attach` 可以发送纯文本消息，并实时看到回复。Runtime 使用配置好的 prompt 和模型，
+且不开放任何 tool。
 
-该示例刻意使用带 namespace-scoped read-only Kubernetes RBAC 的 custom Python Runtime。它是
-trusted-workload preview，不是运行不可信模型生成代码的 sandbox。完整的 setup 和安全约束见
+model 选择与 provider credential 属于 Runtime Pod 配置，永远不会来自调用方。该示例是
+trusted-workload demo，不是运行不可信 model-generated code 的 sandbox；完整的 setup 与安全约束见
 示例 README。
 
 ## Demo 5：kruntimes CI Workflow

@@ -71,11 +71,10 @@ uv sync --frozen
 uv run --frozen python -m unittest server_test -v
 ```
 
-## Python Sandbox SDK and Agent Demo
+## Python Sandbox SDK and Pi Agent Runtime
 
-Run the SDK lifecycle and local gateway adapter tests, plus the Kubernetes
-diagnosis agent's allowlist tests, without adding them to the Runtime's locked
-Python environment:
+Run the SDK lifecycle and local adapter tests without adding them to the
+Runtime's locked Python environment:
 
 ```bash
 make test-sdk-python
@@ -127,7 +126,8 @@ single multi-thousand-line file:
 | `artifact_test.go` | artifact export and staging |
 | `workspace_test.go` | PersistentWorkspace |
 | `scheduler_test.go` | placement, capacity, affinity, cancellation |
-| `diagnosis_test.go` | demo diagnosis runtime |
+| `pi_agent_test.go` | Pi demo Session protocol, progress and CLI input |
+| `runtime_serviceaccount_test.go` | in-Pod Kubernetes access with a custom Runtime ServiceAccount |
 
 Scenarios create resources with `GenerateName` or a timestamp suffix and clean
 them up with `t.Cleanup`, so no scenario depends on the order in which another
